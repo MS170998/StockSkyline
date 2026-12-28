@@ -1,0 +1,14 @@
+StockSkyline includes code from:
+
+Quant Terminal
+Copyright (c) 2026 Lewis Jackson. MIT licence (see LICENSE).
+
+TradingView Lightweight Charts™
+Copyright (c) 2025 TradingView, Inc. https://www.tradingview.com/
+Apache License 2.0 (see app/vendor/lightweight-charts.LICENSE).
+
+StockSkyline is an independent project. It is not affiliated with or endorsed by TradingView, Inc.,
+NSE, BSE or any other price source. "TradingView" is a trademark of TradingView, Inc.
+
+Prices come from public sources, each under its own terms, and are for your own personal study.
+Nothing in this software is financial advice.
