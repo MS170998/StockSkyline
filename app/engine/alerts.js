@@ -7,9 +7,13 @@
 //
 // Give `watchlist: 'Main'` instead of a symbol and the alert checks every symbol on that list
 // (read fresh each time, so edits to the list count). "Only once" then means once per symbol.
+//
+// Give `scan: { name: 'Breakouts', q: 'signal is breakout' }` and it tells you when a share joins that scan.
 
 import { getCandles } from "./providers.js";
 import { conditionFn } from "../lib/backtest.js";
+import { parseQuery } from "../lib/scan-query.js";
+import { matches } from "./india/pages.js";
 import * as files from "../bridge/files.js";
 
 let alerts = files.readJson("data/alerts.json", []);
@@ -35,6 +39,11 @@ const conditionsOf = (a) =>
   Array.isArray(a.conditions) && a.conditions.length ? a.conditions : [{ left: a.left, op: a.op, right: a.right }];
 
 function validate(a) {
+  if (a.scan) {
+    try { parseQuery(a.scan.q); } catch (e) { throw bad(e.message); }
+    if (!String(a.scan.q).trim() || !a.scan.name) throw bad("A scan alert needs a rule and a name");
+    return;
+  }
   if (a.watchlist !== undefined && (typeof a.watchlist !== "string" || !a.watchlist))
     throw bad("watchlist must be the name of one of your watchlists");
   if (!a.watchlist && (!a.symbol || typeof a.symbol !== "string")) throw bad("An alert needs a symbol or a watchlist");
@@ -58,8 +67,9 @@ export function add(input) {
   if (!input || typeof input !== "object") throw bad("Send the alert as a JSON object");
   const a = {
     id: crypto.randomUUID(),
-    symbol: input.watchlist ? "" : input.symbol,
+    symbol: input.watchlist || input.scan ? "" : input.symbol,
     watchlist: input.watchlist || undefined,
+    scan: input.scan ? { name: String(input.scan.name || "").slice(0, 60), q: String(input.scan.q || "") } : undefined,
     tf: input.tf || "1m",
     left: input.left ?? input.conditions?.[0]?.left ?? "close",
     op: input.op || input.conditions?.[0]?.op || "crossesAbove",
@@ -96,6 +106,7 @@ export function remove(id) {
 }
 
 export function describe(a, symbol = a.symbol) {
+  if (a.scan) return `New in “${a.scan.name}”`;
   const ops = {
     ">": "is above",
     "<": "is below",
@@ -127,8 +138,7 @@ async function sendWebhook(url, text, payload) {
   if (!res.ok) throw new Error(`Webhook returned HTTP ${res.status}`);
 }
 
-async function fire(a, bar, price, symbol = a.symbol) {
-  const text = `Alert: ${describe(a, symbol)} (price ${price})`;
+async function fire(a, bar, price, symbol = a.symbol, text = `Alert: ${describe(a, symbol)} (price ${price})`) {
   const event = {
     id: crypto.randomUUID(),
     alertId: a.id,
@@ -141,7 +151,7 @@ async function fire(a, bar, price, symbol = a.symbol) {
   };
   a.fired += 1;
   a.lastFiredAt = event.at;
-  if (a.trigger === "once" && !a.watchlist) a.active = false;
+  if (a.trigger === "once" && !a.watchlist && !a.scan) a.active = false;
   log = [event, ...log].slice(0, 500);
   listener(event);
   if (a.webhook) {
@@ -164,9 +174,30 @@ export function evaluate() {
   return running;
 }
 
+// Shares that weren't in the scan at the last look. The first look only takes note of who is in it. A share
+// that drops out and comes back is told once a day.
+export function joined(a, found, day) {
+  const first = !a.members, was = new Set(a.members), told = new Set(a.told?.day === day ? a.told.list : []);
+  const fresh = first ? [] : found.filter((r) => !was.has(r.s) && !told.has(r.s));
+  a.members = found.map((r) => r.s);
+  a.told = { day, list: [...told, ...fresh.map((r) => r.s)] };
+  return fresh;
+}
+let scanned = 0;
+async function checkScans(list) {
+  if (!list.length || Date.now() - scanned < 120e3) return; // every two minutes: it looks at the whole market
+  scanned = Date.now();
+  for (const a of list) try {
+    const { on, found } = await matches(a.scan.q), fresh = joined(a, found, on);
+    delete a.error;
+    if (fresh.length) await fire(a, { time: Date.now() / 1000 }, fresh[0].p, fresh[0].s, `${describe(a)}: ${fresh.slice(0, 6).map((r) => r.t).join(", ")}${fresh.length > 6 ? ` and ${fresh.length - 6} more` : ""}`);
+  } catch (e) { if (e.status !== 503) a.error = e.message; else scanned = 0; } // 503: the market files are still loading
+}
+
 async function evaluateOnce() {
   const before = JSON.stringify(alerts);
-  const active = alerts.filter((a) => a.active);
+  await checkScans(alerts.filter((a) => a.active && a.scan));
+  const active = alerts.filter((a) => a.active && !a.scan);
   const lists = files.readJson("data/state.json", {}).watchlists || {};
   const groups = new Map();
   for (const a of active) {

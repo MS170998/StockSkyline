@@ -175,6 +175,7 @@ class App {
       this.panes[Math.min(this.state.active ?? 0, count - 1)] || this.panes[0],
     );
     $("#layoutSel").value = this.state.layout;
+    $("#syncSymbol").closest("label").classList.toggle("hidden", count < 2); // one chart has nothing to keep in step with
     if (save) this.persist();
   }
 
@@ -255,7 +256,7 @@ class App {
       this.setTool("replay-pick");
       this.toast("Click the bar you want replay to start from.");
     };
-    $("#alertBtn").onclick = () => this.panels.openAlertDialog();
+    $("#alertBtn").onclick = () => this.newAlert();
     $("#logBtn").onclick = () => {
       this.active.cfg.log = !this.active.cfg.log;
       this.active.render(false);
@@ -287,12 +288,10 @@ class App {
     if (!p) return;
     $("#symbolLabel").textContent = ticker(p.cfg.symbol);
     $("#symbolBtn").title =
-      `${p.cfg.symbol} — change symbol (or just start typing)`;
+      `${p.cfg.symbol}: change the symbol (or just start typing)`;
     document
       .querySelectorAll("#tfButtons button")
       .forEach((b) => b.classList.toggle("active", b.dataset.tf === p.cfg.tf));
-    $("#tfCustom").placeholder = TF_QUICK.includes(p.cfg.tf) ? "7m" : p.cfg.tf;
-    $("#tfCustom").classList.toggle("on", !TF_QUICK.includes(p.cfg.tf));
     $("#chartType").value = p.cfg.type;
     $("#logBtn").classList.toggle("on", !!p.cfg.log);
     $("#replayBtn").classList.toggle("on", !!p.replay);
@@ -334,22 +333,16 @@ class App {
         (t, i) =>
           `${i === 1 ? "<hr>" : ""}<button data-tool="${t.id}" title="${t.label}"><svg viewBox="0 0 24 24">${t.icon}</svg></button>`,
       ).join("") +
-      '<hr><button data-act="alert" title="Alert when price crosses the selected line"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 20h4"/></svg></button>' +
-      '<button data-act="delete" title="Delete selected drawing (Delete key)"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>' +
-      '<button data-act="clear" title="Remove all drawings on this symbol"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>';
+      '<hr><button data-act="delete" title="Delete the selected drawing, or every drawing if none is selected"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>';
     bar.onclick = async (e) => {
       const b = e.target.closest("button");
       if (!b) return;
       if (b.dataset.tool)
         this.setTool(this.tool === b.dataset.tool ? "cursor" : b.dataset.tool);
-      if (b.dataset.act === "alert") this.alertOnSelectedDrawing();
-      if (b.dataset.act === "delete" && !this.active.deleteSelectedDrawing())
-        this.toast("Click a drawing first to select it.");
-      if (
-        b.dataset.act === "clear" &&
-        (await askYes(`Remove every drawing on ${ticker(this.active.cfg.symbol)}?`, "Remove"))
-      )
-        this.active.clearDrawings();
+      if (b.dataset.act !== "delete" || this.active.deleteSelectedDrawing()) return;
+      const pane = this.active, n = pane.drawings.items.length;
+      if (!n) return this.toast("There are no drawings on this chart.");
+      if (await askYes(`Remove ${n === 1 ? "the drawing" : `all ${n} drawings`} on ${ticker(pane.cfg.symbol)}?`, "Remove")) pane.clearDrawings();
     };
     this.setTool("cursor");
   }
@@ -476,10 +469,9 @@ class App {
         (groups[d.group || "Other"] ||= []).push(d);
       }
       list.innerHTML = Object.entries(groups)
-        .sort(([g1], [g2]) => (g2 === "Quant (bonus)") - (g1 === "Quant (bonus)"))
         .map(
           ([g, ds]) =>
-            `<div class="group ${g === "Quant (bonus)" ? "gold-text" : ""}">${esc(g)}</div>${ds.map((d) => `<div class="item" data-id="${esc(d.id)}"><span>${esc(d.name)}</span><span class="meta">${d.overlay ? "on price" : "own pane"}</span></div>`).join("")}`,
+            `<div class="group">${esc(g)}</div>${ds.map((d) => `<div class="item" data-id="${esc(d.id)}"><span>${esc(d.name)}</span><span class="meta">${d.overlay ? "on price" : "own pane"}</span></div>`).join("")}`,
         )
         .join("");
     };
@@ -586,15 +578,16 @@ class App {
     const look = { ...LOOK_DEFAULTS, ...s.look };
     const card = this.modal(
       "Settings",
-      `<div class="form-grid">
-      <label class="field">Bars to load per chart<input id="sBars" type="number" min="200" max="${MAX_BARS}" step="100" value="${s.bars}"></label>
-      <label class="field">Time axis<select id="sUtc"><option value="0" ${!s.utc ? "selected" : ""}>My local time</option><option value="1" ${s.utc ? "selected" : ""}>UTC</option></select></label>
-      <label class="field">Volume on the price chart<select id="sVol"><option value="1" ${s.volume ? "selected" : ""}>Show</option><option value="0" ${!s.volume ? "selected" : ""}>Hide</option></select></label>
-      <label class="field">After placing a drawing<select id="sStay"><option value="0" ${!s.stayInDrawMode ? "selected" : ""}>Back to cursor</option><option value="1" ${s.stayInDrawMode ? "selected" : ""}>Keep the tool</option></select></label>
-      <label class="field">Latest candles<select id="sCentre"><option value="0" ${!s.centreLast ? "selected" : ""}>At the right edge</option><option value="35" ${s.centreLast ? "selected" : ""}>Last 35 in the centre</option></select></label>
-      <label class="field">Crosshair across charts<select id="sSync"><option value="0" ${!s.syncCrosshair ? "selected" : ""}>Independent</option><option value="1" ${s.syncCrosshair ? "selected" : ""}>Synced</option></select></label>
+      `<h4>Everywhere</h4><div class="form-grid">
       <label class="field">Rise and fall colours<select id="sColours"><option value="">Green and red</option><option value="safe" ${s.colours === "safe" ? "selected" : ""}>Blue and orange (easier if you're colour-blind)</option></select></label>
-    </div><h4>Chart look</h4><div class="form-grid">
+      <label class="field">Time axis<select id="sUtc"><option value="0" ${!s.utc ? "selected" : ""}>My local time</option><option value="1" ${s.utc ? "selected" : ""}>UTC</option></select></label>
+    </div><h4>Charts</h4><div class="form-grid">
+      <label class="field">Bars to load per chart<input id="sBars" type="number" min="200" max="${MAX_BARS}" step="100" value="${s.bars}"></label>
+      <label class="field">Latest candles<select id="sCentre"><option value="0" ${!s.centreLast ? "selected" : ""}>At the right edge</option><option value="35" ${s.centreLast ? "selected" : ""}>Last 35 in the centre</option></select></label>
+      <label class="field">Volume on the price chart<select id="sVol"><option value="1" ${s.volume ? "selected" : ""}>Show</option><option value="0" ${!s.volume ? "selected" : ""}>Hide</option></select></label>
+      <label class="field">Crosshair across charts<select id="sSync"><option value="0" ${!s.syncCrosshair ? "selected" : ""}>Independent</option><option value="1" ${s.syncCrosshair ? "selected" : ""}>Synced</option></select></label>
+      <label class="field">After placing a drawing<select id="sStay"><option value="0" ${!s.stayInDrawMode ? "selected" : ""}>Back to cursor</option><option value="1" ${s.stayInDrawMode ? "selected" : ""}>Keep the tool</option></select></label>
+    </div><h4>Candles and background</h4><div class="form-grid">
       <label class="field">Up candles<input id="lUp" type="color" value="${look.up || LOOK_UP()}"></label>
       <label class="field">Down candles<input id="lDown" type="color" value="${look.down || LOOK_DOWN()}"></label>
       <label class="field">Background<select id="lBgOn"><option value="0" ${!look.bg ? "selected" : ""}>Follow the theme</option><option value="1" ${look.bg ? "selected" : ""}>My colour</option></select></label>
@@ -677,7 +670,7 @@ class App {
     const opt = (v, label, cur) =>
       `<option value="${esc(v)}" ${String(cur) === v ? "selected" : ""}>${esc(label)}</option>`;
     const card = this.modal(
-      "Export chart data (CSV)",
+      "Download chart data (CSV)",
       `<div class="form-grid">
       <label class="field">Time<select id="cTime">${opt("unix+iso", "Unix seconds and ISO", f.time)}${opt("unix", "Unix seconds", f.time)}${opt("unixms", "Unix milliseconds", f.time)}${opt("iso", "ISO (2026-11-24T14:30:00Z)", f.time)}${opt("custom", "My own pattern", f.time)}</select></label>
       <label class="field">Pattern<input id="cPat" value="${esc(f.pattern)}" placeholder="DD/MM/YYYY HH:mm"></label>
@@ -766,12 +759,10 @@ class App {
     }
   }
 
-  alertOnSelectedDrawing() {
-    const d = this.active?.drawings.selected;
-    if (!d) return this.toast("Click a line on the chart first to select it.");
-    const right = this.lineOperandFor(d);
-    if (!right) return this.toast("Alerts work on trend lines, rays, extended and horizontal lines.");
-    this.panels.openAlertDialog({ rules: [{ left: { kind: "price", field: "close" }, op: "crosses", right }] });
+  // With a line selected on the chart, the alert starts as "the price crosses that line".
+  newAlert() {
+    const d = this.active?.drawings.selected, right = d && this.lineOperandFor(d);
+    this.panels.openAlertDialog(right ? { rules: [{ left: { kind: "price", field: "close" }, op: "crosses", right }] } : {});
   }
 
   // ---------- replay across charts ----------

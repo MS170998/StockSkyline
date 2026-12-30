@@ -39,10 +39,10 @@ The first time you open it, your computer shows a warning, because the app isn't
 
 | Page | What you can do there |
 |---|---|
-| **Charts** | 15 chart types, any timeframe, up to 16 charts at once, 89 indicators, 13 drawing tools, bar replay, price alerts and a strategy tester |
-| **Markets** | Read a short daily brief, then see sectors, the biggest movers, a heatmap, company events, big deals and what foreign and Indian funds hold in index futures |
-| **Scanner** | Search every NSE and BSE share with a ready-made scan, or write your own: `rsi < 30 and dma50 > 0 and turnover > 10cr` |
-| **Options** | See the chain, open interest, volatility and max pain for NSE indices and shares, and draw the payoff of a strategy |
+| **Charts** | 15 chart types, any timeframe, up to 16 charts at once, 89 indicators, 13 drawing tools, bar replay, price alerts, and a strategy tester you can fill in with plain words |
+| **Markets** | Read or listen to a daily brief, then see sectors, the biggest movers, a heatmap, sector rotation, a calendar of company events, big deals and what foreign and Indian funds hold in index futures |
+| **Scanner** | Search every NSE and BSE share by price, accounts or scores. Use a ready-made scan, a rule, or everyday words such as "midcaps with high ROE and low debt". Compare shares, and get told when a new one joins |
+| **Options** | See the chain with the columns you choose, open interest, volatility and max pain for NSE indices and shares, and draw the payoff of a strategy |
 | **Portfolio** | Add holdings by hand or from a broker's CSV file, and see how much a bad day could cost and where the risk comes from |
 | **Planner** | Work out how many shares fit the loss you'll accept, with Indian charges counted |
 

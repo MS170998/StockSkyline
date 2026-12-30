@@ -7,13 +7,14 @@ import * as upstox from "./upstox.js";
 import { YahooLive } from "../yahoo-live.js";
 import { yahooBatch } from "../providers.js";
 import { session, istParts } from "../../lib/india.js";
+import { outdated } from "../../lib/series.js";
 import { settings } from "../settings.js";
 
 const last = new Map(); // id -> { price, changePct, volume, open, high, low, prev, time, bid, ask, depth, at }
 let wanted = { ids: [], until: 0 }; // what is on screen; the page says so again every 40 seconds
 const pending = new Set();
 let send = () => {};
-let holidays = [], niftyDay = null;
+let holidays = [], niftyDay = null, firstDay = null; // the last day the Nifty traded, and the first time that was asked
 export const onTicks = (fn) => { send = fn; };
 
 const yahoo = new YahooLive(), up = new upstox.UpstoxLive();
@@ -27,6 +28,7 @@ export function yahooOf(id) {
 }
 function put(id, q, source) {
   const old = last.get(id) || {};
+  if (source === "Yahoo" && outdated(old, q, india.isIndex(id))) return;
   const next = { ...old, ...Object.fromEntries(Object.entries(q).filter(([, v]) => v != null && !(typeof v === "number" && !Number.isFinite(v)))), source, at: Date.now() };
   delete next.symbol; delete next.key; delete next.hours;
   last.set(id, next);
@@ -89,7 +91,8 @@ async function ask() {
 }
 async function checkDay() {
   const s = session(Date.now(), holidays);
-  if (settings.offline || s.state === "closed") return;
+  // Opened after the close, the app still has to learn once that the market traded today.
+  if (settings.offline || (s.state === "closed" && (niftyDay || istParts().minutes < 555))) return;
   const [q] = await yahooBatch(["^NSEI"]).catch(() => []);
   if (q?.time) niftyDay = istParts(q.time * 1000).day;
 }
@@ -100,7 +103,7 @@ export function start() {
   // A dropped connection to Upstox is tried again every minute; a refused token waits for a new one.
   setInterval(() => { if (up.error && !up.refused) up.error = null; route(); checkDay(); }, 60e3);
   setInterval(askHolidays, 12 * 3600e3);
-  checkDay(); askHolidays();
+  firstDay = checkDay(); askHolidays();
 }
 
 // ---------- quotes on request ----------
@@ -135,14 +138,14 @@ export async function quotes(list, { maxAge } = {}) {
   }
   return out;
 }
-export const lastQuote = (id) => last.get(id) || null;
 
 // ---------- the whole market, while it is trading ----------
 let snap = { at: 0, map: new Map(), busy: null };
+/** Is today's trading newer than the exchange's own files? */
+export const newer = () => { const today = istParts().day; return !settings.offline && india.store.ready && (indiaSession().state !== "closed" || (istParts().minutes > 555 && niftyDay === today)) && india.store.day !== today; };
 export async function snapshot() {
-  const s = indiaSession(), today = istParts().day;
-  const useful = !settings.offline && india.store.ready && (s.state !== "closed" || (istParts().minutes > 555 && niftyDay === today)) && india.store.day !== today;
-  if (!useful) return null;
+  await firstDay;
+  if (!newer()) return null;
   const upstoxOn = !!upstox.token() && !up.error;
   if (Date.now() - snap.at > (upstoxOn ? 20e3 : 60e3) && !snap.busy)
     snap.busy = (async () => {
@@ -170,7 +173,7 @@ export function overlay(rows, map) {
     if (!q?.price) return r;
     const k = q.price / r.p, move = (x) => (x == null ? x : +(((1 + x / 100) * k - 1) * 100).toFixed(2));
     const hi = r.hi ? Math.max(r.hi, q.high || 0) : r.hi, lo = r.lo ? Math.min(r.lo, q.low || Infinity) : r.lo;
-    return { ...r, p: q.price, pc: r.p, chg: +(q.changePct ?? 0).toFixed(2), o: q.open ?? r.o, h: q.high ?? r.h, l: q.low ?? r.l, v: q.volume || r.v, to: (q.volume || 0) * q.price || r.to, live: 1,
+    return { ...r, p: q.price, pc: r.p, chg: +(q.changePct ?? 0).toFixed(2), pe: r.pe && r.pe * k, pb: r.pb && r.pb * k, cap: r.cap && r.cap * k, o: q.open ?? r.o, h: q.high ?? r.h, l: q.low ?? r.l, v: q.volume || r.v, to: (q.volume || 0) * q.price || r.to, live: 1,
       s20: move(r.s20), s50: move(r.s50), s100: move(r.s100), r5: move(r.r5), r21: move(r.r21), r63: move(r.r63), r126: move(r.r126), hi, lo, fhi: hi ? +((q.price / hi - 1) * 100).toFixed(2) : null, flo: lo ? +((q.price / lo - 1) * 100).toFixed(2) : null };
   });
 }

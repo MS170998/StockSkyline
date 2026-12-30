@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import zlib from "node:zlib";
 import { offline } from "./setup.js";
 import { price, greeks, impliedVol, maxPain, analyse, strategy, payoff, build, TEMPLATES } from "../app/lib/options-math.js";
-import { align, basket, tail, matrix, parseHoldings } from "../app/lib/risk.js";
+import { align, basket, tail, matrix } from "../app/lib/risk.js";
+import { parseHoldings, parseShares } from "../app/lib/broker-files.js";
 import { charges, breakeven, net, size } from "../app/lib/charges.js";
 import { parseQuery, PRESETS } from "../app/lib/scan-query.js";
 import { adjustSplits, metrics, rsi, buildup, rotation, quadrant, beta } from "../app/lib/stock-metrics.js";
-import { short, inr, tidyName, modernSymbol, modernState, session } from "../app/lib/india.js";
+import { short, inr, tidyName, modernSymbol, modernState, session, netDeals } from "../app/lib/india.js";
 offline();
 const near = (a, b, e = 1e-3) => assert.ok(Math.abs(a - b) <= e, `${a} is not within ${e} of ${b}`);
 
@@ -102,7 +103,7 @@ test("stock metrics and tags", () => {
   assert.equal(rsi(up), 100); near(m.r5, (170 / 154 - 1) * 100, 1e-9);
   assert.equal(buildup(1, 5), "Long build-up"); assert.equal(buildup(-1, 5), "Short build-up"); assert.equal(buildup(1, -5), "Short covering"); assert.equal(buildup(-1, 0.2), null);
   const x = Array.from({ length: 50 }, (_, i) => Math.sin(i) / 50); near(beta(x.map((v) => v * 1.5), x), 1.5, 1e-9);
-  const pts = rotation(Array.from({ length: 120 }, (_, i) => 100 * 1.00005 ** (i * i)), Array(120).fill(100)); assert.equal(pts.length, 5); assert.equal(quadrant(pts.at(-1)), "Leading");
+  const pts = rotation(Array.from({ length: 120 }, (_, i) => 100 * 1.00005 ** (i * i)), Array(120).fill(100)); assert.equal(pts.at(-1).i, 119); assert.equal(quadrant(pts.at(-1)), "Leading");
 });
 
 test("Indian money, names and hours", () => {
@@ -161,11 +162,18 @@ test("live messages: Yahoo's stream and the Upstox feed", async () => {
   assert.throws(() => Y.decodePrice(Buffer.from([10, 200, 1]).toString("base64")));
   assert.deepEqual(U.toBars([["2026-12-24T00:00:00+05:30", 1, 2, 0.5, 1.5, 9, 0], ["2026-12-23T00:00:00+05:30", 1, 2, 0.5, 1.4, 8, 0]], "1D").map((b) => b.time), [Date.UTC(2026, 11, 23) / 1000, Date.UTC(2026, 11, 24) / 1000]);
 });
+test("a firm's buys and sells of a share on one day become one large deal", () => {
+  const d = (who, side, qty, price) => ({ day: "2026-12-29", t: "ACME", who, side, qty, price, value: qty * price });
+  const [kept, flat] = netDeals([d("BIG FUND", "BUY", 100, 50), d("QUICK  TRADERS", "SELL", 990, 51), d("QUICK TRADERS", "BUY", 1000, 50)]);
+  assert.equal(kept.who, "BIG FUND"); assert.equal(kept.net, 5000); assert.equal(kept.round, false);
+  assert.equal(flat.bought, 50000); assert.equal(flat.sold, 50490); assert.equal(flat.round, true);
+});
+
 test("company accounts and headlines", async () => {
   const C = await import("../app/engine/company.js");
   const y = { NetIncome: { "2025-03-31": 400e7, "2026-03-31": 500e7 }, OperatingRevenue: { "2026-03-31": 2500e7 }, StockholdersEquity: { "2026-03-31": 1000e7 }, TotalDebt: { "2026-03-31": 100e7 }, OrdinarySharesNumber: { "2026-03-31": 10e7 } };
   const a = C.describe(y, y, { price: 1000, indian: true }), s = Object.fromEntries(a.stats.map((x) => [x.label, x.value]));
-  assert.equal(s["Price ÷ yearly profit (P/E)"], "20.0"); assert.equal(s["Return on equity"], "50.0%"); assert.equal(s["Profit growth, yearly"], "25.0%"); assert.equal(s["Market value"], "₹10,000 Cr");
+  assert.equal(s["P/E, last full year"], "20.0"); assert.equal(s["Return on equity"], "50.0%"); assert.equal(s["Profit growth, yearly"], "25.0%"); assert.equal(s["Market value"], "₹10,000 Cr");
   assert.throws(() => C.describe({}, {}, {}), /accounts/);
   const [n] = C.parseRss('<rss><item><title><![CDATA[Infosys &amp; co win <b>deal</b> - Mint]]></title><link>https://x.in/a</link><pubDate>Sat, 26 Dec 2026 09:00:00 GMT</pubDate><source url="u">Mint</source></item><item><title>bad</title><link>javascript:alert(1)</link></item></rss>', "News");
   assert.equal(n.title, "Infosys & co win deal"); assert.equal(n.source, "Mint");

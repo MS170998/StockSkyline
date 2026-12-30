@@ -59,6 +59,16 @@ export const sparks = (symbols) => data.sparkLines(symbols);
 export const spread = (symbol) => data.getSpread(symbol);
 export const search = (text) => data.search(text);
 export const resolve = (text) => data.resolve(text);
+/** The app's own name for each share in a file, by its ISIN, then its symbol, then its name. null when there is no match. */
+export const matchShares = (rows) => mapLimit(rows, 5, async ({ symbol, isin }) => {
+  const pair = isin && market.store.byIsin.get(isin);
+  if (pair) return pair.NSE || pair.BSE;
+  if (!symbol) return null;
+  const known = market.lookup(symbol) || market.lookup(symbol.replace(/\s+/g, ""));
+  if (known) return known;
+  const hits = await data.search(symbol).catch(() => []), u = symbol.toUpperCase();
+  return (hits.find((r) => r.symbol === u || r.symbol.split(":").pop() === u) || hits[0])?.symbol || null;
+});
 /** Which price sources have answered, and which haven't. */
 export const sources = () => data.health;
 
@@ -68,7 +78,7 @@ export const saveToken = (token) => india.saveToken(token);
 export const removeToken = () => india.removeToken();
 
 // ---------- lists ----------
-export const screener = (universe) => (universe === "crypto" ? data.cryptoScreener() : universe === "india" ? data.indiaScreener() : data.nasdaqScreener(universe === "etf" ? "etf" : "stocks"));
+export const screener = (universe) => (universe === "crypto" ? data.cryptoScreener() : data.nasdaqScreener(universe === "etf" ? "etf" : "stocks"));
 /** Which of these shares pass every rule on their last bar. */
 export const scan = ({ symbols, rules = [], indicators = {}, tf = "1D" }) => mapLimit(symbols.slice(0, 150), 4, async (symbol) => {
   try {
@@ -80,7 +90,6 @@ export const scan = ({ symbols, rules = [], indicators = {}, tf = "1D" }) => map
   }
 });
 
-export const calendar = () => data.economicCalendar();
 export const earnings = (days) => info.earnings(days);
 export const dividends = (days) => info.dividends(days);
 export const isIndex = (symbol) => data.isIndex(symbol);
@@ -91,8 +100,12 @@ export const financials = (symbol, frequency) => info.financials(symbol, frequen
 export const indiaStatus = () => india.status();
 export const indiaMarket = () => india.market();
 export const indiaScan = (exchange) => india.scan(exchange);
+/** When each share in a scan joined it, and at what price. */
+export const scanSince = (rule, exchange) => india.since(rule, exchange);
 export const indiaStock = (symbol) => india.stock(symbol);
-export const indiaRotation = () => india.rotation();
+export const indiaRotation = (against) => india.rotation(against);
+export const indiaRows = (ids) => india.rowsOf(ids);
+export const indiaEvents = () => india.events();
 export const indiaNews = () => india.news();
 export const optionNames = () => india.optionNames();
 export const options = (name, expiry) => india.options(name, expiry);

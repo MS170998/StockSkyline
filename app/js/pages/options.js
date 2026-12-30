@@ -9,6 +9,9 @@ import { $, longDay, seg, opts, every, waiting, inr, short, rupees, pct, tone, e
 const QUICK = [["NIFTY", "Nifty"], ["BANKNIFTY", "Bank Nifty"], ["FINNIFTY", "Fin Nifty"], ["MIDCPNIFTY", "Midcap Select"], ["SENSEX", "Sensex"]];
 const f2 = (v) => (Number.isFinite(v) ? v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "–"), f0 = (v) => (Number.isFinite(v) ? Math.round(v).toLocaleString("en-IN") : "–");
 const strike = (k) => (k == null ? "–" : k.toLocaleString("en-IN", { maximumFractionDigits: 2 })), iv = (v) => (v ? `${(v * 100).toFixed(1)}%` : "–");
+// The chain's columns, from the outside in towards the strike.
+const COLUMNS = [["oi", "Open interest", "Contracts still open"], ["doi", "Change", "Contracts opened or closed today"], ["v", "Volume", "Contracts traded today"], ["iv", "Volatility", "The yearly swing the price allows for"], ["vega", "Vega", "How much the price changes if volatility rises one point"], ["theta", "Theta", "How much the price loses with each day that passes"], ["gamma", "Gamma", "How much delta changes for each point the share moves"], ["delta", "Delta", "How much the price changes for each point the share moves"], ["price", "Price", "Last price, and its change today"]];
+const USUAL = ["oi", "doi", "v", "iv", "delta", "price"];
 const legName = (l) => (l.type === "FUT" ? "Future" : `${strike(l.k)} ${l.type === "CE" ? "call" : "put"}`);
 
 export function options(el, app, arg) {
@@ -34,9 +37,9 @@ export function options(el, app, arg) {
 
   function draw() {
     el.innerHTML = `<div class="pg"><div class="pg-head"><div><h1>${esc(o.name)} options</h1><p>${o.source === "live" ? "Live from your Upstox account" : `Prices at the close, ${longDay(o.day)}. <button class="linkish" id="opLive">Get live option prices</button>`}</p></div><div class="spacer"></div>
-      <div class="chips">${QUICK.filter(([k]) => names.some((n) => n.t === k)).map(([k, n]) => `<button class="chip ${k === t ? "on" : ""}" data-t="${k}">${n}</button>`).join("")}</div><input class="in" id="opT" list="opNames" placeholder="Any share with options" aria-label="Choose a share" style="width:190px"><datalist id="opNames">${names.map((n) => `<option value="${esc(n.t)}">${esc(n.n)}</option>`).join("")}</datalist></div>
-      <div class="chips" style="margin-bottom:14px">${o.expiries.slice(0, 12).map((e) => `<button class="chip ${e === x ? "on" : ""}" data-x="${e}">${day(e)}${e.slice(0, 4) !== o.day.slice(0, 4) ? ` ${e.slice(0, 4)}` : ""}</button>`).join("")}</div>
-      <div class="cols c4" id="opTiles"></div><div class="row-flex" style="margin-bottom:12px">${seg("tab", [["chain", "Option chain"], ["charts", "Charts"], ["build", `Strategy builder${legs.length ? ` (${legs.length})` : ""}`]], tab)}</div><div id="opBody"></div></div>`;
+      ${seg("t", QUICK.filter(([k]) => names.some((n) => n.t === k)), t)}<input class="in" id="opT" list="opNames" value="${QUICK.some(([k]) => k === t) ? "" : esc(t)}" placeholder="Or any share" aria-label="Choose a share" style="width:140px"><datalist id="opNames">${names.map((n) => `<option value="${esc(n.t)}">${esc(n.n)}</option>`).join("")}</datalist></div>
+      <div class="chips" style="margin-bottom:14px">${o.expiries.slice(0, 12).map((e) => `<button class="chip ${e === x ? "on" : ""}" data-x="${e}">${day(e)}${Date.parse(e) - Date.parse(o.day) > 330 * 86400e3 ? ` ${e.slice(0, 4)}` : ""}</button>`).join("")}</div>
+      <div class="cols c5" id="opTiles"></div><div class="row-flex" style="margin-bottom:12px">${seg("tab", [["chain", "Option chain"], ["charts", "Charts"], ["build", `Strategy builder${legs.length ? ` (${legs.length})` : ""}`]], tab)}</div><div id="opBody"></div></div>`;
     tiles();
     ({ chain, charts, build: builder })[tab]();
     const inp = $("#opT", el);
@@ -45,19 +48,19 @@ export function options(el, app, arg) {
   }
   const tiles = () => {
     const tile = (k, v, d, tip) => `<div class="tile" data-tip="${esc(tip)}" tabindex="0"><div class="k">${k}</div><div class="v">${v}</div><div class="d muted">${d}</div></div>`;
-    const lean = a.pcrOi == null ? "" : a.pcrOi > 1.2 ? "more puts than calls" : a.pcrOi < 0.8 ? "more calls than puts" : "calls and puts roughly level";
+    const lean = a.pcrOi == null ? "" : a.pcrOi > 1.2 ? "More puts than calls" : a.pcrOi < 0.8 ? "More calls than puts" : "About level";
     $("#opTiles", el).innerHTML = [
-      tile("Price", f2(o.spot), `Lot size ${o.lot ? f0(o.lot) : "–"}${o.fut?.[0] ? `, future ${f2(o.fut[0][1])}` : ""}`, "The index or share the options are on. One contract covers one lot."),
+      tile(o.source === "live" ? "Price" : `Price at the close, ${day(o.day)}`, f2(o.spot), `Lot size ${o.lot ? f0(o.lot) : "–"}${o.fut?.[0] ? `, future ${f2(o.fut[0][1])}` : ""}`, "The index or share the options are on. One contract covers one lot."),
       tile("Expected move", a.move ? `±${f0(a.move)}` : "–", a.move ? `${f0(o.spot - a.move)} to ${f0(o.spot + a.move)} by ${day(x)}` : "", "How far option prices say it could move by expiry. About two times in three it stays inside."),
-      tile("Put/call ratio", a.pcrOi?.toFixed(2) ?? "–", `${lean ? `${lean[0].toUpperCase()}${lean.slice(1)}. ` : ""}Most: calls at ${strike(a.resistance)}, puts at ${strike(a.support)}`, "Open put contracts divided by open call contracts. The strikes with the most open contracts often act as a ceiling and a floor."),
-      tile("Volatility", iv(a.atmIv), `a year, near the price. Max pain ${strike(a.maxPain)}`, "Yearly volatility built into the options nearest the price. Max pain is the expiry price at which option buyers as a group receive the least."),
+      tile("Put/call ratio", a.pcrOi?.toFixed(2) ?? "–", lean, "Open put contracts divided by open call contracts."),
+      tile("Most open bets", `${strike(a.support)} <small>to</small> ${strike(a.resistance)}`, "Puts at the first, calls at the second", "The strikes with the most open puts and calls. They often act as a floor and a ceiling."),
+      tile("Volatility", iv(a.atmIv), `a year. Max pain ${strike(a.maxPain)}`, "Yearly volatility built into the options nearest the price. Max pain is the expiry price at which option buyers as a group receive the least."),
     ].join("");
   };
 
   el.onclick = (e) => {
-    const s = e.target.closest("[data-seg] button"), T = e.target.closest("[data-t]"), X = e.target.closest("[data-x]"), add = e.target.closest("[data-leg]");
-    if (s) { const k = s.parentElement.dataset.seg; if (k === "tab") tab = s.dataset.v; else view = s.dataset.v; return draw(); }
-    if (T) return pick(T.dataset.t);
+    const s = e.target.closest("[data-seg] button"), X = e.target.closest("[data-x]"), add = e.target.closest("[data-leg]");
+    if (s) { const k = s.parentElement.dataset.seg; if (k === "t") return pick(s.dataset.v); if (k === "tab") tab = s.dataset.v; else view = s.dataset.v; return draw(); }
     if (X) return pick(t, X.dataset.x);
     if (add) {
       const [type, k] = add.dataset.leg.split(":"), r = a.rows.find((q) => q.k === +k), side = type === "CE" ? r.c : r.p;
@@ -68,14 +71,27 @@ export function options(el, app, arg) {
   };
 
   // ---------- chain ----------
+  const shown = () => saved.cols || USUAL;
   function chain() {
     const at = a.rows.findIndex((r) => r.k === a.atm), n = 15, rows = all ? a.rows : a.rows.slice(Math.max(0, at - n), at + n + 1), max = Math.max(1, ...rows.flatMap((r) => [r.c.oi, r.p.oi]));
-    const oi = (s, side) => `<td class="oi"><i style="left:0;width:${(s.oi / max) * 100}%;background:var(--${side === "c" ? "s1" : "s2"})"></i><span>${s.oi ? short(s.oi, 1) : "–"}</span></td>`;
-    const doi = (s) => `<td class="${tone(s.doi)}">${s.doi ? `${s.doi > 0 ? "+" : "−"}${short(Math.abs(s.doi), 1)}` : "–"}</td>`, price = (s, type, k) => `<td class="px" data-leg="${type}:${k}" title="Add to the strategy builder">${s.p ? f2(s.p) : "–"} <span class="${tone(s.p - s.prev)}" style="font-size:11px">${s.prev && s.p ? pct((s.p / s.prev - 1) * 100, 0) : ""}</span></td>`;
-    const itm = (html, on) => (on ? html.replace(/<td class="/g, '<td class="itm ') : html);
-    const plain = (v) => `<td class="">${v}</td>`;
-    $("#opBody", el).innerHTML = `<section class="box"><header><h2>Calls on the left, puts on the right</h2><div class="spacer"></div>${legend([["Open calls", "var(--s1)"], ["Open puts", "var(--s2)"]])}</header><div class="scroll-x"><table class="grid-t chain"><thead><tr><th>Open interest</th><th>Change</th><th>Volume</th><th>Volatility</th><th>Delta</th><th>Call price</th><th class="k">Strike</th><th>Put price</th><th>Delta</th><th>Volatility</th><th>Volume</th><th>Change</th><th>Open interest</th></tr></thead><tbody>${rows.map((r) => `<tr class="${r.k === a.atm ? "atm" : ""}">${itm(oi(r.c, "c") + doi(r.c) + plain(short(r.c.v, 1)) + plain(iv(r.c.iv)) + plain(r.c.delta?.toFixed(2) ?? "–") + price(r.c, "CE", r.k), r.k < o.spot)}<td class="k">${strike(r.k)}</td>${itm(price(r.p, "PE", r.k) + plain(r.p.delta?.toFixed(2) ?? "–") + plain(iv(r.p.iv)) + plain(short(r.p.v, 1)) + doi(r.p) + oi(r.p, "p"), r.k > o.spot)}</tr>`).join("")}</tbody></table></div><div class="row-flex" style="margin-top:10px"><button class="btn" id="opAll">${all ? "Show strikes near the price" : `Show all ${a.rows.length} strikes`}</button><span class="muted">The blue line marks the strike nearest the price. Tinted cells are already worth something at this price. Click a price to add it to a strategy.</span></div></section>`;
+    const signed = (v) => (Number.isFinite(v) ? v.toFixed(2).replace("-", "−") : "–");
+    const show = {
+      oi: (s, side) => `<td class="oi"><i style="left:0;width:${(s.oi / max) * 100}%;background:var(--${side === "CE" ? "s1" : "s2"})"></i><span>${s.oi ? short(s.oi, 1) : "–"}</span></td>`,
+      doi: (s) => `<td class="${tone(s.doi)}">${s.doi ? `${s.doi > 0 ? "+" : "−"}${short(Math.abs(s.doi), 1)}` : "–"}</td>`,
+      price: (s, type, k) => `<td class="px" data-leg="${type}:${k}" title="Add to the strategy builder">${s.p ? f2(s.p) : "–"} <span class="${tone(s.p - s.prev)}" style="font-size:11px">${s.prev && s.p ? pct((s.p / s.prev - 1) * 100, 0) : ""}</span></td>`,
+      v: (s) => plain(short(s.v, 1)), iv: (s) => plain(iv(s.iv)), delta: (s) => plain(signed(s.delta)), theta: (s) => plain(signed(s.theta)), vega: (s) => plain(signed(s.vega)), gamma: (s) => plain(s.gamma?.toPrecision(2) ?? "–"),
+    };
+    const itm = (html, on) => (on ? html.replace(/<td class="/g, '<td class="itm ') : html), plain = (v) => `<td class="">${v}</td>`, on = COLUMNS.filter(([key]) => shown().includes(key)), back = [...on].reverse();
+    const heads = (list, side) => list.map(([key, name, tip]) => `<th title="${esc(tip)}">${key === "price" ? `${side} price` : name}</th>`).join(""), cells = (list, s, type, k) => list.map(([key]) => show[key](s, type, k)).join("");
+    $("#opBody", el).innerHTML = `<section class="box"><header><h2>Calls on the left, puts on the right</h2><div class="spacer"></div><button class="btn small" id="opCols">Choose columns</button></header><div class="scroll-x"><table class="grid-t chain"><thead><tr>${heads(on, "Call")}<th class="k">Strike</th>${heads(back, "Put")}</tr></thead><tbody>${rows.map((r) => `<tr class="${r.k === a.atm ? "atm" : ""}">${itm(cells(on, r.c, "CE", r.k), r.k < o.spot)}<td class="k">${strike(r.k)}</td>${itm(cells(back, r.p, "PE", r.k), r.k > o.spot)}</tr>`).join("")}</tbody></table></div><div class="row-flex" style="margin-top:10px"><button class="btn" id="opAll">${all ? "Show strikes near the price" : `Show all ${a.rows.length} strikes`}</button><span class="muted">The blue line marks the strike nearest the price. Tinted cells are already worth something at this price. Click a price to add it to a strategy.</span></div></section>`;
     $("#opAll", el).onclick = () => { all = !all; chain(); };
+    $("#opCols", el).onclick = () => {
+      const card = app.modal("Option chain columns", `<p class="note" style="margin-top:0">Each one shows for calls and for puts.</p>${COLUMNS.map(([key, name, tip]) => `<label class="pick"><input type="checkbox" value="${key}" ${shown().includes(key) ? "checked" : ""} ${key === "price" ? "disabled" : ""}><span><b>${name}</b><br><span class="muted">${esc(tip)}</span></span></label>`).join("")}`, { foot: '<button class="btn" data-usual style="margin-right:auto">Use the usual ones</button><button class="btn primary" data-ok>Done</button>' });
+      const set = (list) => { saved.cols = list; app.persist(); chain(); };
+      card.querySelector(".modal-body").onchange = () => set([...card.querySelectorAll("input:checked")].map((c) => c.value));
+      card.querySelector("[data-usual]").onclick = () => { set(null); card.querySelectorAll("input").forEach((c) => { c.checked = USUAL.includes(c.value); }); };
+      card.querySelector("[data-ok]").onclick = () => app.closeModal();
+    };
   }
 
   // ---------- charts ----------

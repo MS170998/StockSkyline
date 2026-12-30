@@ -13,31 +13,32 @@ export const api = Object.fromEntries(Object.entries(engine).map(([name, fn]) =>
   return answer;
 }]));
 
+const minus = (s) => s.replace(/^-/, "−");
 export function fmtPrice(v) {
-  if (v == null || !Number.isFinite(v)) return "—";
+  if (v == null || !Number.isFinite(v)) return "–";
   const a = Math.abs(v);
   if (a >= 1e6) return fmtNum(v);
   const d = a >= 1000 ? 2 : a >= 1 ? (a >= 100 ? 2 : 4) : a >= 0.01 ? 6 : 8;
-  return v.toLocaleString(undefined, {
+  return minus(v.toLocaleString(undefined, {
     minimumFractionDigits: Math.min(d, 2),
     maximumFractionDigits: d,
-  });
+  }));
 }
 
 export function fmtNum(v, d = 2) {
-  if (v == null || !Number.isFinite(v)) return "—";
-  const a = Math.abs(v);
-  if (a >= 1e12) return `${(v / 1e12).toFixed(2)}T`;
-  if (a >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
-  if (a >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
-  if (a >= 1e4) return `${(v / 1e3).toFixed(1)}K`;
-  return v.toFixed(d);
+  if (v == null || !Number.isFinite(v)) return "–";
+  const a = Math.abs(v), sign = v < 0 ? "−" : "";
+  if (a >= 1e12) return `${sign}${(a / 1e12).toFixed(2)}T`;
+  if (a >= 1e9) return `${sign}${(a / 1e9).toFixed(2)}B`;
+  if (a >= 1e6) return `${sign}${(a / 1e6).toFixed(2)}M`;
+  if (a >= 1e4) return `${sign}${(a / 1e3).toFixed(1)}K`;
+  return `${sign}${a.toFixed(d)}`;
 }
 
-export const fmtPct = (v) =>
-  v == null || !Number.isFinite(v)
-    ? "—"
-    : `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+/** "29 Dec 2026", or "29 Dec 2026, 3:05 PM" with the time, from milliseconds. */
+export const fmtDate = (ms, time) => { const d = new Date(ms), at = d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); return time ? `${at}, ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}` : at; };
+/** The one way a move is written: +1.20%, −0.45%, 0.00%. */
+export const fmtPct = (v, d = 2) => { if (!Number.isFinite(v)) return "–"; const n = Math.abs(v).toFixed(d); return `${+n ? (v > 0 ? "+" : "−") : ""}${n}%`; };
 export const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,

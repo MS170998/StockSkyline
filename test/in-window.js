@@ -7,7 +7,6 @@
   const until = async (f, ms = 15000) => { for (let t = 0; t < ms; t += 50) { const v = f(); if (v) return v; await wait(50); } throw new Error(`Waited too long for ${f}`); };
   const step = async (name, f) => { try { log[name] = await f(); } catch (e) { log[name] = `FAILED ${e?.message || e} ${e?.stack || ""}`; } await report("log.json", log); };
   const answer = async (yes) => { (await until(() => $(yes ? ".askbox .btn:not([data-no])" : ".askbox [data-no]"))).click(); await until(() => !$(".askbox")); };
-  const type = async (text) => { (await until(() => $(".askbox input"))).value = text; $(".askbox").requestSubmit(); await until(() => !$(".askbox")); };
 
   await until(() => document.documentElement.dataset.ready, 60000);
   const app = window.app, lists = () => Object.keys(app.state.watchlists);
@@ -36,8 +35,9 @@
   await step("list", async () => {
     const out = [];
     await until(() => $("#wlNew"));
-    $("#wlNew").click(); await answer(false); out.push(lists().length);
-    $("#wlNew").click(); await type("Test list"); out.push(lists().length);
+    const box = async () => { $("#wlNew").click(); return until(() => $("#wlName")); };
+    await box(); app.closeModal(); out.push(lists().length);
+    (await box()).value = "Test list"; $("#wlOwn").requestSubmit(); await wait(200); out.push(lists().length);
     $("#wlDel").click(); await answer(false); out.push(lists().length);
     $("#wlDel").click(); await answer(true); out.push(lists().length);
     return out;
@@ -46,8 +46,8 @@
     const d = () => app.active.drawings.items.length, out = [];
     app.active.drawings.items.push({ id: "t", type: "hline", points: [{ time: 1, price: 1 }] });
     app.saveDrawings(app.active.cfg.symbol, app.active.drawings.items);
-    $('[data-act="clear"]').click(); await answer(false); out.push(d());
-    $('[data-act="clear"]').click(); await answer(true); out.push(d());
+    $('[data-act="delete"]').click(); await answer(false); out.push(d());
+    $('[data-act="delete"]').click(); await answer(true); out.push(d());
     return out;
   });
   await step("own indicator", async () => {
@@ -65,14 +65,17 @@
     for (const b of document.querySelectorAll("[data-tab]")) { b.click(); await wait(120); }
     return seen;
   });
-  // The first chart is the Nifty, an index. The planner must not offer shares of it.
+  // The first chart is the Nifty, an index. The planner starts with a share instead, and never offers shares of an index.
   await step("planner", async () => {
+    const said = async () => { await wait(300); return (await until(() => !/Getting the price/.test($("#wsPage").textContent) && $("#plOut"))).textContent; };
     $('#rail [data-ws="planner"]').click();
-    const said = (await until(() => $("#plOut .empty b"))).textContent;
+    const first = await said();
+    app.desk.go("planner", { s: "NSE:NIFTY" });
+    const second = await said();
     $("#rail button").click();
-    return said;
+    return [first, second];
   });
-  await step("tabs", async () => [...document.querySelectorAll("[data-tab]")].map((b) => b.textContent.trim()));
+  await step("tabs", async () => [...document.querySelectorAll("button[data-tab]")].map((b) => b.textContent.trim()));
   await step("refused", async () => {
     const no = (p) => p.then(() => "ALLOWED", () => "refused");
     return Promise.all([

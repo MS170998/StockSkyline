@@ -4,6 +4,7 @@ import { api, esc, fmtPrice, ticker } from "./api.js";
 import { normTf } from "../lib/series.js";
 import { chg, pct, tone, bindTips, untip } from "./viz.js";
 import * as live from "./live.js";
+import { day } from "./details.js";
 import { markets } from "./pages/markets.js";
 import { scanner } from "./pages/scanner.js";
 import { options } from "./pages/options.js";
@@ -27,7 +28,7 @@ export function initDesk(app) {
     cleanup?.(); cleanup = null; untip();
     now = id;
     app.state.section = id;
-    document.querySelectorAll("#rail [data-ws]").forEach((b) => { b.classList.toggle("active", b.dataset.ws === id); b.toggleAttribute("aria-current", b.dataset.ws === id); });
+    document.querySelectorAll("#rail [data-ws]").forEach((b) => { b.classList.toggle("active", b.dataset.ws === id); b.ariaCurrent = b.dataset.ws === id ? "page" : null; });
     chart.classList.toggle("hidden", id !== "chart");
     page.classList.toggle("hidden", id === "chart");
     live.show("page", []);
@@ -80,7 +81,7 @@ export function initDesk(app) {
     try { [s, m] = await Promise.all([api.liveStatus(), api.indiaStatus()]); } catch (e) { return app.toast(e.message, "err"); }
     const on = s.upstox.saved, ago = s.yahoo.lastTick || s.upstox.lastTick ? `${Math.max(0, Math.round((Date.now() - Math.max(s.yahoo.lastTick || 0, s.upstox.lastTick || 0)) / 1000))} seconds ago` : "none yet";
     const card = app.modal("Live prices", `
-      <dl class="kv"><dt>Indian market</dt><dd>${esc(s.india.label)}</dd><dt>Prices come from</dt><dd>${s.source === "upstox" ? "Your Upstox account" : "Yahoo's free live feed"}</dd><dt>Last live price</dt><dd>${ago}</dd><dt>Exchange files</dt><dd>${m.ready ? `NSE ${esc(m.day)}, BSE ${esc(m.bseDay || "–")}` : esc(m.progress?.step || "loading")}</dd><dt>Shares covered</dt><dd>${(m.counts?.nse || 0).toLocaleString("en-IN")} NSE, ${(m.counts?.bse || 0).toLocaleString("en-IN")} BSE</dd></dl>
+      <dl class="kv"><dt>Indian market</dt><dd>${esc(s.india.label)}</dd><dt>Prices come from</dt><dd>${s.source === "upstox" ? "Your Upstox account" : "Yahoo's free live feed"}</dd><dt>Last live price</dt><dd>${ago}</dd><dt>Exchange files</dt><dd>${m.ready ? `NSE ${day(m.day)}, BSE ${m.bseDay ? day(m.bseDay) : "–"}` : esc(m.progress?.step || "loading")}</dd><dt>Shares covered</dt><dd>${(m.counts?.nse || 0).toLocaleString("en-IN")} NSE, ${(m.counts?.bse || 0).toLocaleString("en-IN")} BSE</dd></dl>
       ${on ? `<p class="note">Your Upstox token is saved on this computer${s.upstox.error ? `, but there is a problem: <b class="down">${esc(s.upstox.error)}</b>. Make a new token and paste it below` : " and is only sent to Upstox. It can read prices. It can't place orders"}.</p>` : `<p class="note">Live prices already work with nothing to set up. Connecting your own free Upstox account adds buyers and sellers waiting at each price, live option chains, the whole market updating at once, and minute charts back to 2022.</p>`}
       <h4>${on ? "Replace the token" : "Connect Upstox (optional, free)"}</h4>
       <ol class="steps"><li>Open an Upstox account if you don't have one, then sign in to their <a class="link" href="https://account.upstox.com/developer/apps" target="_blank" rel="noopener noreferrer">Developer Apps page</a>.</li><li>Open the <b>Analytics</b> tab and generate an Analytics Token. It is free, lasts a year and is read-only.</li><li>Paste it here. It stays on this computer. Don't share it with anyone, or paste it into a chat.</li></ol>
@@ -101,8 +102,9 @@ export function initDesk(app) {
   const icon = { go: '<path d="M5 12h14M13 6l6 6-6 6"/>', run: '<path d="M7 5l10 7-10 7z"/>', sym: '<path d="M4 16l5-6 4 3 7-8"/>' };
   const commands = () => [
     ...Object.entries(NAMES).map(([id, n]) => ({ n: `Go to ${n}`, k: "go", run: () => D.go(id) })),
-    { n: "Show the sector heatmap", k: "go", run: () => D.go("markets", { tab: "heatmap" }) }, { n: "Show sector rotation", k: "go", run: () => D.go("markets", { tab: "rotation" }) },
-    { n: "Create an alert", k: "run", run: () => { D.go("chart"); app.panels.openAlertDialog(); } }, { n: "Add an indicator", k: "run", run: () => { D.go("chart"); app.openIndicatorPicker(); } },
+    { n: "Show the heatmap", k: "go", run: () => D.go("markets", { tab: "heatmap" }) }, { n: "Show sector rotation", k: "go", run: () => D.go("markets", { tab: "rotation" }) },
+    { n: "Show the biggest movers and sectors", k: "go", run: () => D.go("markets", { tab: "movers" }) }, { n: "Show the market calendar", k: "go", run: () => D.go("markets", { tab: "calendar" }) }, { n: "Show large deals and news", k: "go", run: () => D.go("markets", { tab: "events" }) },
+    { n: "Create an alert", k: "run", run: () => { D.go("chart"); app.newAlert(); } }, { n: "Add an indicator", k: "run", run: () => { D.go("chart"); app.openIndicatorPicker(); } },
     { n: "Open the strategy tester", k: "run", run: () => { D.go("chart"); app.panels.showBottom("tester"); } }, { n: "Open company accounts", k: "run", run: () => { D.go("chart"); app.panels.showBottom("financials"); } },
     { n: "Start bar replay", k: "run", run: () => { D.go("chart"); $("#replayBtn").click(); } }, { n: "Save chart as a picture", k: "run", run: () => { D.go("chart"); $("#snapBtn").click(); } },
     { n: "Switch light or dark theme", k: "run", run: () => $("#themeBtn").click() }, { n: "Live prices and Upstox connection", k: "run", run: () => D.connect() }, { n: "Settings", k: "run", run: () => app.openSettings() }, { n: "Keyboard shortcuts", k: "run", run: () => D.keys() },
@@ -150,7 +152,7 @@ export function initDesk(app) {
     if (!e.altKey || e.metaKey || e.ctrlKey || !$("#modal").classList.contains("hidden")) return;
     const n = /^Digit([1-6])$/.exec(e.code)?.[1];
     if (n) { e.preventDefault(); D.go(Object.keys(NAMES)[n - 1]); }
-    if (e.code === "KeyA") { e.preventDefault(); D.go("chart"); app.panels.openAlertDialog(); }
+    if (e.code === "KeyA") { e.preventDefault(); D.go("chart"); app.newAlert(); }
     if (e.code === "KeyI") { e.preventDefault(); D.go("chart"); app.openIndicatorPicker(); }
     if (e.code === "KeyT") { e.preventDefault(); $("#themeBtn").click(); }
   });
