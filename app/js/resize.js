@@ -19,7 +19,7 @@ function save(key, v) {
 }
 
 // axis "y": handle on the panel's top edge, dragging up makes it taller. axis "x": handle on the left edge.
-export function makeResizable(panel, container, { axis, key, limits, onResize }) {
+export function makeResizable(panel, container, { axis, key, limits }) {
   const prop = axis === "y" ? "height" : "width";
   const avail = () => (axis === "y" ? container.clientHeight : container.clientWidth);
   const apply = (v) => { panel.style[prop] = `${clampSize(v, avail(), limits)}px`; };
@@ -40,7 +40,6 @@ export function makeResizable(panel, container, { axis, key, limits, onResize })
     const move = (ev) => {
       const now = axis === "y" ? ev.clientY : ev.clientX;
       apply(startSize + (start - now));
-      onResize?.();
     };
     const up = () => {
       handle.removeEventListener("pointermove", move);
@@ -48,7 +47,6 @@ export function makeResizable(panel, container, { axis, key, limits, onResize })
       handle.removeEventListener("pointercancel", up);
       document.body.classList.remove(`resizing-${axis}`);
       save(key, parseFloat(panel.style[prop]));
-      onResize?.();
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
@@ -57,7 +55,6 @@ export function makeResizable(panel, container, { axis, key, limits, onResize })
   handle.addEventListener("dblclick", () => {
     apply(limits.fallback);
     save(key, limits.fallback);
-    onResize?.();
   });
   window.addEventListener("resize", () => apply(parseFloat(panel.style[prop]) || limits.fallback));
 }

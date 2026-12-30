@@ -40,22 +40,3 @@ export function tail(pnl, p) {
   return { at: Math.max(0, -a[k - 1]), mean: Math.max(0, -mean(a.slice(0, k))) };
 }
 export const matrix = (ids, moves) => ids.map((a) => ids.map((b) => (a === b ? 1 : correlation(moves[a], moves[b]))));
-
-// Broker holdings files: find the symbol, quantity and price columns by their usual names.
-const COL = { symbol: /^(symbol|instrument|trading ?symbol|tradingsymbol|scrip|scrip ?name|stock ?symbol|ticker|stock ?name|company ?name|name)$/i, qty: /^(qty\.?|quantity|net ?qty\.?|total ?quantity|holding ?qty\.?|quantity ?available|free ?qty\.?|shares|units)$/i,
-  price: /^(avg\.? ?(cost|price|rate)|average ?(cost|price|buy ?price|rate)|buy ?(avg\.?|average|price)( ?price)?|cost( ?price)?|avg ?trading ?price)$/i, isin: /^isin( ?code)?$/i };
-export function parseHoldings(text) {
-  const rows = String(text).split(/\r?\n/).map((l) => (l.match(/("([^"]|"")*"|[^,\t;]*)([,\t;]|$)/g) || []).map((c) => c.replace(/[,\t;]$/, "").replace(/^"|"$/g, "").replace(/""/g, '"').trim()));
-  const at = rows.findIndex((r) => r.some((c) => COL.qty.test(c)) && r.some((c) => COL.symbol.test(c) || COL.isin.test(c)));
-  if (at < 0) throw new Error("Couldn't find the columns. The file needs a symbol column and a quantity column.");
-  const find = (re) => rows[at].findIndex((c) => re.test(c));
-  const s = find(COL.symbol), q = find(COL.qty), p = find(COL.price), is = find(COL.isin), num = (v) => Number(String(v || "").replace(/[₹$,\s]/g, ""));
-  const out = [];
-  for (const r of rows.slice(at + 1)) {
-    const symbol = (r[s] || "").replace(/-(EQ|BE)$/i, "").toUpperCase(), qty = num(r[q]);
-    if ((!symbol && !r[is]) || !(qty > 0) || /^total/i.test(symbol)) continue;
-    out.push({ symbol, isin: is >= 0 ? r[is] : null, qty, price: p >= 0 && num(r[p]) > 0 ? num(r[p]) : null });
-  }
-  if (!out.length) throw new Error("No holdings were found in that file.");
-  return out;
-}

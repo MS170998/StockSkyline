@@ -1,7 +1,18 @@
 // Small charts for the desk pages: plain SVG and HTML, one hover style, colours from the theme.
-import { esc } from "./api.js";
+import { esc, fmtPct as pct } from "./api.js";
 
-export const pct = (v, d = 2) => (Number.isFinite(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(d)}%` : "–");
+/** The same colour, darkened (or lightened, on dark) until a thin line of it shows clearly on the background. */
+export function legible(colour, paper) {
+  const read = (c) => (/^#[0-9a-f]{6}/i.test(c) ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : null), light = (rgb) => rgb.reduce((sum, v, i) => sum + [0.2126, 0.7152, 0.0722][i] * (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4), 0);
+  let c = read(colour);
+  const back = read(paper);
+  if (!c || !back) return colour;
+  const p = light(back), clear = () => { const l = light(c); return (Math.max(l, p) + 0.05) / (Math.min(l, p) + 0.05) >= 3; };
+  for (let i = 0; i < 20 && !clear(); i++) c = c.map((v) => (p > 0.4 ? v * 0.93 : v + (255 - v) * 0.07));
+  return `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}${colour.slice(7)}`;
+}
+
+export { pct };
 export const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "muted");
 export const chg = (v, d) => `<span class="${tone(v)}">${pct(v, d)}</span>`;
 
@@ -28,8 +39,11 @@ export function spark(v, w = 72, h = 22, cls = "") {
   if (a.length < 2) return `<svg class="spark ${cls}" width="${w}" height="${h}" aria-hidden="true"></svg>`;
   const lo = Math.min(...a), hi = Math.max(...a), k = hi - lo || 1;
   const pts = a.map((x, i) => `${((i / (a.length - 1)) * w).toFixed(1)},${(h - 2 - ((x - lo) / k) * (h - 4)).toFixed(1)}`).join(" ");
-  return `<svg class="spark ${cls}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(--${a.at(-1) >= a[0] ? "up" : "down"})" vector-effect="non-scaling-stroke"/></svg>`;
+  return `<svg class="spark ${cls}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(--muted)" vector-effect="non-scaling-stroke"/></svg>`;
 }
+
+/** A score from 1 to 99 as a short bar with its number. */
+export const meter = (v) => (v == null ? '<span class="muted">–</span>' : `<span class="meter"><i><b style="width:${v}%"></b></i><em>${v}</em></span>`);
 
 const ticks = (lo, hi, n = 4) => {
   const raw = (hi - lo) / n || 1, p = 10 ** Math.floor(Math.log10(raw)), s = [1, 2, 2.5, 5, 10].map((x) => x * p).find((x) => x >= raw), out = [];
@@ -98,9 +112,10 @@ export function columns(el, { labels, series, h = 240, fmt, mark }) {
 
 // Horizontal bars. rows: { label, value, tip, s, color }. Bars start at zero and run left or right.
 export function hbars(rows, { fmt = (v) => pct(v), max, color } = {}) {
-  const v = rows.map((r) => r.value).filter(Number.isFinite), hi = Math.max(0, ...v), lo = Math.min(0, ...v), span = (max || hi - lo) || 1, room = 0.8, zero = (-lo / span) * room * 100 + (lo < 0 ? 10 : 0);
-  return `<div class="hb" style="--zero:${zero}%">${rows.map((r) => {
-    const w = (Math.abs(r.value || 0) / span) * room * 100, neg = r.value < 0;
+  // Each side keeps space for its longest figure, so none runs out of the box.
+  const v = rows.map((r) => r.value).filter(Number.isFinite), hi = Math.max(0, ...v), lo = Math.min(0, ...v), span = (max || hi - lo) || 1, zero = (-lo / span) * 100, wide = (side) => Math.max(0, ...rows.filter((r) => side * r.value > 0).map((r) => fmt(r.value).length));
+  return `<div class="hb" style="--zero:${zero}%;--left:${wide(-1)}ch;--right:${Math.max(4, wide(1))}ch">${rows.map((r) => {
+    const w = (Math.abs(r.value || 0) / span) * 100, neg = r.value < 0;
     const c = r.color || color || `var(--${neg ? "down" : "up"})`;
     return `${r.s ? `<button class="lb" data-s="${esc(r.s)}">${esc(r.label)}</button>` : `<span class="lb" title="${esc(r.label)}">${esc(r.label)}</span>`}<div class="tr" ${r.tip ? `data-tip="${esc(r.tip)}"` : ""}><i style="${neg ? `right:${100 - zero}%` : `left:${zero}%`};width:${w}%;background:${c};border-radius:${neg ? "4px 0 0 4px" : "0 4px 4px 0"}"></i><span style="${neg ? `right:calc(${100 - zero}% + ${w}% + 6px)` : `left:calc(${zero}% + ${w}% + 6px)`}">${esc(fmt(r.value))}</span></div>`;
   }).join("")}</div>`;
@@ -109,7 +124,7 @@ export function hbars(rows, { fmt = (v) => pct(v), max, color } = {}) {
 // Diverging shade for change tiles: grey at zero, the theme's rise and fall colours at the ends.
 export function shade(v, cap = 4) {
   const k = Math.min(1, Math.abs(v || 0) / cap);
-  return `color-mix(in srgb, var(--${v >= 0 ? "up" : "down"}) ${Math.round(18 + k * 72)}%, #2e333c)`;
+  return `color-mix(in srgb, var(--${v >= 0 ? "up" : "down"}) ${Math.round(18 + k * 72)}%, var(--tile))`;
 }
 export function squarify(items, x, y, w, h) {
   const out = [];
@@ -134,39 +149,52 @@ export function squarify(items, x, y, w, h) {
   return out;
 }
 // groups: [{ name, rows: [{ s, t, n, value, chg, tip }] }]
-export function treemap(el, groups, { h = 560, cap = 4 } = {}) {
+/** h: the height, worked out again when the window changes size. */
+export function treemap(el, groups, { h: height, cap = 4 }) {
   el.classList.add("tree");
-  el.style.height = `${h}px`;
-  let last = 0;
+  let last = "";
   const draw = () => {
-    const w = el.clientWidth;
-    if (w < 60 || w === last) return;
-    last = w;
+    if (!el.isConnected) return removeEventListener("resize", draw);
+    const w = el.clientWidth, h = Math.round(height());
+    if (w < 60 || `${w} ${h}` === last) return;
+    last = `${w} ${h}`;
+    el.style.height = `${h}px`;
     el.innerHTML = squarify(groups.map((g) => ({ ...g, value: g.rows.reduce((a, r) => a + r.value, 0) })), 0, 0, w, h).map((g) => {
-      const named = g.w > 60 && g.h > 34;
+      const named = g.name && g.w > 60 && g.h > 34;
       return `<div class="grp" style="left:${g.x}px;top:${g.y}px;width:${g.w - 2}px;height:${g.h - 2}px">${named ? `<em>${esc(g.name)}</em>` : ""}${squarify(g.rows, 0, named ? 17 : 0, g.w - 2, g.h - 2 - (named ? 17 : 0)).map((t) => {
-        const fs = Math.min(22, Math.sqrt(t.w * t.h) / 5.5, (t.w - 6) / (t.t.length * 0.66)), room = fs >= 8 && t.h > fs + 4, small = Math.max(8.5, fs * 0.78);
+        const fs = Math.min(22, Math.sqrt(t.w * t.h) / 5.5, (t.w - 8) / (t.t.length * 0.72)), room = fs >= 8 && t.h > fs + 4, small = Math.max(8.5, fs * 0.78);
         return `<button data-s="${esc(t.s)}" data-tip="${esc(t.tip)}" aria-label="${esc(t.t)} ${pct(t.chg)}" style="left:${t.x}px;top:${t.y}px;width:${Math.max(1, t.w - 1)}px;height:${Math.max(1, t.h - 1)}px;background:${shade(t.chg, cap)};font-size:${fs}px">${room ? `<b>${esc(t.t)}</b>${t.h > fs + small + 8 && t.w > small * 3.7 ? `<span style="font-size:${small}px">${pct(t.chg)}</span>` : ""}` : ""}</button>`;
       }).join("")}</div>`;
     }).join("");
   };
   new ResizeObserver(draw).observe(el);
+  addEventListener("resize", draw);
   draw();
 }
 
 // Relative rotation: strength across, momentum up, with a tail showing the last few weeks.
-export function rotationPlot(el, rows, { h = 460, on = new Set() } = {}) {
+// `room`: every point the axes must have space for, so they stay still while the days are played.
+export function rotationPlot(el, rows, { h = 460, on = new Set(), against = "Nifty 50", room } = {}) {
   responsive(el, h, (w) => {
-    const p = rows.flatMap((r) => r.pts), dx = Math.max(1, ...p.map((q) => Math.abs(q.x - 100))) * 1.12, dy = Math.max(0.5, ...p.map((q) => Math.abs(q.y - 100))) * 1.15, m = 30;
+    const p = room || rows.flatMap((r) => r.pts), dx = Math.max(1, ...p.map((q) => Math.abs(q.x - 100))) * 1.12, dy = Math.max(0.5, ...p.map((q) => Math.abs(q.y - 100))) * 1.15, m = 30;
     const X = (v) => m + ((v - 100 + dx) / (2 * dx)) * (w - m - 12), Y = (v) => 12 + (1 - (v - 100 + dy) / (2 * dy)) * (h - 12 - m);
-    const placed = [];
-    const label = (x, y, t) => { let yy = y; for (let i = 0; i < 12; i++) { if (!placed.some((q) => Math.abs(q.y - yy) < 13 && Math.abs(q.x - x) < (q.t.length + t.length) * 3.6)) break; yy += i % 2 ? 13 * (i + 1) : -13 * (i + 1); } placed.push({ x, y: yy, t }); return yy; };
+    // Each name goes beside its dot, on the first side where it covers no other dot or name.
+    const dots = rows.map((r) => [X(r.pts.at(-1).x), Y(r.pts.at(-1).y)]), taken = dots.map(([x, y]) => [x - 7, y - 7, x + 7, y + 7]);
+    const beside = ([x, y], t) => {
+      const wide = t.length * 6.3, sides = [[10, 4, "start"], [-10, 4, "end"], [0, -11, "middle"], [0, 19, "middle"], [8, -9, "start"], [8, 17, "start"], [-8, -9, "end"], [-8, 17, "end"], [0, -25, "middle"], [0, 33, "middle"]].map(([a, b, how]) => {
+        const l = x + a - (how === "end" ? wide : how === "middle" ? wide / 2 : 0), box = [l, y + b - 10, l + wide, y + b + 3];
+        const cover = taken.reduce((sum, q) => sum + Math.max(0, Math.min(box[2], q[2]) - Math.max(box[0], q[0])) * Math.max(0, Math.min(box[3], q[3]) - Math.max(box[1], q[1])), box[0] < m || box[2] > w - 12 ? 1e4 : 0);
+        return { x: x + a, y: y + b, how, box, cover };
+      }), best = sides.find((s) => !s.cover) || sides.sort((p, q) => p.cover - q.cover)[0];
+      taken.push(best.box);
+      return best;
+    };
     el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img"><line x1="${X(100)}" x2="${X(100)}" y1="12" y2="${h - m}" stroke="var(--border)"/><line x1="${m}" x2="${w - 12}" y1="${Y(100)}" y2="${Y(100)}" stroke="var(--border)"/>
       <text class="strong" x="${w - 14}" y="24" text-anchor="end">Leading</text><text class="strong" x="${m + 4}" y="24">Improving</text><text class="strong" x="${m + 4}" y="${h - m - 6}">Lagging</text><text class="strong" x="${w - 14}" y="${h - m - 6}" text-anchor="end">Weakening</text>
-      <text x="${w - 14}" y="${h - 10}" text-anchor="end">Stronger than Nifty 50 →</text><text x="14" y="${Y(100)}" transform="rotate(-90 14 ${Y(100)})" text-anchor="middle">Gaining strength →</text>
-      ${rows.map((r) => {
-        const hot = !on.size || on.has(r.s), end = r.pts.at(-1), c = hot ? "var(--s1)" : "var(--neutral)", lx = X(end.x), ly = label(lx, Y(end.y), r.n), right = lx > w - 120;
-        return `<g opacity="${hot ? 1 : 0.55}"><polyline points="${r.pts.map((q) => `${X(q.x)},${Y(q.y)}`).join(" ")}" fill="none" stroke="${c}" stroke-width="2" stroke-opacity="${on.has(r.s) ? 0.9 : 0.35}" stroke-linejoin="round"/><circle data-s="${esc(r.s)}" data-tip="${esc(`<b>${esc(r.n)}</b><br>${r.q}<br>Strength ${end.x.toFixed(1)} · Momentum ${end.y.toFixed(1)}`)}" cx="${lx}" cy="${Y(end.y)}" r="6" fill="${c}" stroke="var(--panel)" stroke-width="2" style="cursor:pointer"/><text class="${hot ? "strong" : ""}" x="${lx + (right ? -10 : 10)}" y="${ly + 4}" text-anchor="${right ? "end" : "start"}">${esc(r.n)}</text></g>`;
+      <text x="${w - 14}" y="${h - 10}" text-anchor="end">Stronger than ${esc(against)} →</text><text x="14" y="${Y(100)}" transform="rotate(-90 14 ${Y(100)})" text-anchor="middle">Gaining strength →</text>
+      ${rows.map((r, i) => {
+        const hot = !on.size || on.has(r.s), end = r.pts.at(-1), c = hot ? "var(--s1)" : "var(--neutral)", at = beside(dots[i], r.n);
+        return `<g opacity="${hot ? 1 : 0.55}"><polyline points="${r.pts.map((q) => `${X(q.x)},${Y(q.y)}`).join(" ")}" fill="none" stroke="${c}" stroke-width="2" stroke-opacity="${on.has(r.s) ? 0.9 : 0.35}" stroke-linejoin="round"/><circle data-s="${esc(r.s)}" data-tip="${esc(`<b>${esc(r.n)}</b><br>${r.q}<br>Strength ${end.x.toFixed(1)} · Momentum ${end.y.toFixed(1)}`)}" cx="${dots[i][0]}" cy="${dots[i][1]}" r="6" fill="${c}" stroke="var(--panel)" stroke-width="2" style="cursor:pointer"/><text class="${hot ? "strong" : ""}" x="${at.x}" y="${at.y}" text-anchor="${at.how}">${esc(r.n)}</text></g>`;
       }).join("")}</svg>`;
   });
 }

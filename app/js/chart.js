@@ -19,6 +19,7 @@ import { VolumeProfile, SessionVolumeProfile, RangeVolumeProfile } from "./volum
 import { chartLocale, chartLook } from "../lib/look.js";
 import { viewRange } from "../lib/view.js";
 import { BandFill } from "../lib/band-fill.js";
+import { legible } from "./viz.js";
 
 const LW = window.LightweightCharts;
 
@@ -74,6 +75,13 @@ export const newUid = () =>
 // the point it starts from, so hiding a gap means making the point before it transparent and
 // parking the gap's points (invisibly) at the next real value.
 const CLEAR = "rgba(0,0,0,0)";
+// When today's trading ends for a share, in seconds. Coins and currencies trade right through.
+function tradingEnds(symbol) {
+  const [zone, close] = /^(NSE|BSE):/.test(symbol) ? ["Asia/Kolkata", 15.5] : symbol.startsWith("US:") ? ["America/New_York", 16] : [];
+  if (!zone) return Infinity;
+  const there = new Date(new Date().toLocaleString("en-US", { timeZone: zone }));
+  return Math.floor(Date.now() / 1000) + close * 3600 - (there.getHours() * 3600 + there.getMinutes() * 60 + there.getSeconds());
+}
 function lineData(vals, breaks, timeAt, n) {
   const out = [];
   const next = new Array(vals.length);
@@ -160,6 +168,11 @@ export class ChartPane {
   // ---------- setup ----------
   look() {
     return chartLook(this.app.settings.look, { up: css("--up"), down: css("--down"), bg: css("--bg") });
+  }
+
+  // An indicator's own colour, adjusted to be readable on this background. A colour the user picked is left as it is.
+  colourOf(ind, out) {
+    return ind.colors?.[out.key] || legible(out.color, (this.lookNow || this.look()).bg);
   }
 
   themeOptions() {
@@ -675,7 +688,7 @@ export class ChartPane {
       paneOf[ind.uid] = pane;
       const list = [];
       for (const out of outs) {
-        const color = ind.colors?.[out.key] || out.color;
+        const color = this.colourOf(ind, out);
         const opts = {
           ...(def.noAutoscale ? { autoscaleInfoProvider: () => null } : {}),
           ...(def.volumeFormat ? { priceFormat: { type: "volume" } } : {}),
@@ -794,7 +807,7 @@ export class ChartPane {
             .map((o) => {
               const v = res[o.key]?.[i];
               return Number.isFinite(v)
-                ? `<span style="color:${ind.colors?.[o.key] || o.color}">${fmtPrice(v)}</span>`
+                ? `<span style="color:${this.colourOf(ind, o)}">${fmtPrice(v)}</span>`
                 : "";
             })
             .join(" ");
@@ -1296,7 +1309,7 @@ export class ChartPane {
   tickCountdown() {
     const last = this.bars.at(-1);
     const text = last && !this.replay && this.look().countdown && !PRICE_ONLY.includes(this.cfg.type)
-      ? barCountdown(last.time, this.cfg.tf, Date.now() / 1000) : "";
+      ? barCountdown(last.time, this.cfg.tf, Date.now() / 1000, tradingEnds(this.cfg.symbol)) : "";
     const y = text ? this.main?.priceToCoordinate(this.shown.at(-1)?.close ?? last.close) : null;
     if (y == null || y < 0 || y > this.chart.panes()[0].getHeight() - 10) return this.countEl.classList.add("hidden");
     this.countEl.textContent = text;

@@ -133,16 +133,14 @@ export function buildup(pricePct, oiPct) {
 
 // Relative rotation: how strong a line is against a benchmark (x) and whether that is improving (y).
 // 100 is level with the benchmark. x = relative price vs its own 50-day average, smoothed over 10 days so
-// one odd day doesn't throw it across the chart; y = x vs its 20-day average. One tail point per week.
+// one odd day doesn't throw it across the chart; y = x vs its 20-day average. One point for each day, with
+// that day's place in `line`.
 const smooth = (a, n) => a.slice(n - 1).map((_, i) => mean(a.slice(i, i + n)));
-export function rotation(line, bench, { tail = 5, step = 5 } = {}) {
-  const rs = [];
-  for (let i = 0; i < line.length; i++) if (line[i] > 0 && bench[i] > 0) rs.push(line[i] / bench[i]);
+export function rotation(line, bench) {
+  const rs = [], day = [];
+  for (let i = 0; i < line.length; i++) if (line[i] > 0 && bench[i] > 0) { rs.push(line[i] / bench[i]); day.push(i); }
   if (rs.length < 90) return [];
   const base = smooth(rs, 50), x = smooth(base.map((m, i) => (100 * rs[i + 49]) / m), 10), slow = smooth(x, 20);
-  const pts = slow.map((m, i) => ({ x: x[i + 19], y: (100 * x[i + 19]) / m }));
-  const out = [];
-  for (let i = pts.length - 1; i >= 0 && out.length < tail; i -= step) out.unshift(pts[i]);
-  return out;
+  return slow.map((m, i) => ({ i: day[i + 77], x: x[i + 19], y: (100 * x[i + 19]) / m }));
 }
 export const quadrant = ({ x, y }) => (x >= 100 ? (y >= 100 ? "Leading" : "Weakening") : y >= 100 ? "Improving" : "Lagging");

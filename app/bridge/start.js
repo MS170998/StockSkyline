@@ -60,7 +60,7 @@ await engine.start({ onTicks: live.take, onAlert: (e) => app.onAlert(e) });
 await app.init();
 
 // ---------- welcome and about ----------
-const logo = (size) => { const l = $(".brand .logo").cloneNode(true); l.style.width = l.style.height = `${size}px`; return l.outerHTML; };
+const logo = (size) => { const l = $(".brand .logo").cloneNode(true); l.style.setProperty("--size", `${size}px`); return l.outerHTML; };
 // The chart engine's licence asks for its notice and this link somewhere people can see them. The chart has no logo, so keep this.
 const CREDIT = `TradingView Lightweight Charts™, © 2025 TradingView, Inc. <a class="link" href="https://www.tradingview.com/" target="_blank">https://www.tradingview.com/</a>`;
 const LICENCES = `<details><summary>Licences and credits</summary>

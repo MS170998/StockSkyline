@@ -260,9 +260,7 @@ test("Deriv synthetic indices resolve to DERIV and page back 2,000 candles at a 
   delete globalThis.WebSocket;
 });
 
-test("India screener reads Yahoo spark quotes for the NSE list", async () => {
-  assert.ok(P.NSE_TICKERS.length >= 100);
-  assert.ok(P.NSE_TICKERS.some((r) => r.ticker === "RELIANCE" && r.sector === "Energy"));
+test("Yahoo's latest prices are read, and symbols without one are left out", async () => {
   const rows = P.parseSpark({
     spark: {
       result: [

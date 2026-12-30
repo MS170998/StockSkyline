@@ -1,5 +1,7 @@
 // News (side tab), Seasonals and Financials (bottom tabs) for the active chart's symbol.
-import { api, esc, fmtPct, ticker, exchange } from "./api.js";
+import { api, esc, fmtDate, fmtPct, ticker, exchange } from "./api.js";
+import { shade } from "./viz.js";
+import { seg } from "./pages/kit.js";
 import { seasonals } from "../lib/seasonals.js";
 import { rupees } from "../lib/india.js";
 import { chartLocale } from "../lib/look.js";
@@ -14,7 +16,7 @@ const ago = (t) => {
     ? `${m}m ago`
     : m < 1440
       ? `${Math.round(m / 60)}h ago`
-      : new Date(t).toLocaleDateString();
+      : fmtDate(t);
 };
 
 // ---------- news ----------
@@ -25,7 +27,9 @@ export async function renderNews(el, app) {
   try {
     const r = await api.news(sym);
     if (app.active?.cfg.symbol !== sym || !el.querySelector("[data-list]")) return;
-    el.querySelector("[data-note]").textContent = r.note;
+    const note = el.querySelector("[data-note]");
+    note.textContent = r.note || (r.items.length ? "" : `No headlines about ${ticker(sym)} right now.`);
+    note.classList.toggle("hidden", !note.textContent);
     el.querySelector("[data-list]").innerHTML = r.items
       .map(
         (n) =>
@@ -85,7 +89,7 @@ export async function renderSeasonals(el, app, opts = {}) {
   if (app.active?.cfg.symbol !== sym || !el.isConnected || !el.querySelector("[data-note]")) return;
   const s = seasonals(bars);
   el.querySelector("[data-note]").textContent =
-    `${s.years.length} years of daily bars · average of ${s.completeYears} complete years`;
+    `From ${s.years.length} years of daily prices`;
   seasChart?.remove();
   const box = el.querySelector("[data-chart]");
   const T0 = Date.UTC(2000, 0, 1) / 1000; // a leap year, so 29 February has a slot
@@ -110,12 +114,12 @@ export async function renderSeasonals(el, app, opts = {}) {
     rightPriceScale: { borderColor: css("--border") },
     timeScale: {
       borderColor: css("--border"),
-      tickMarkFormatter: (t) => md(t),
+      tickMarkFormatter: (t) => (t === T0 ? "" : md(t)),
     },
     localization: {
       locale: chartLocale(navigator.language),
       timeFormatter: (t) => md(t),
-      priceFormatter: (p) => `${p >= 0 ? "+" : ""}${p.toFixed(1)}%`,
+      priceFormatter: (p) => fmtPct(p, 1),
     },
   });
   const recent = s.years.slice(-showYears);
@@ -152,32 +156,27 @@ export async function renderSeasonals(el, app, opts = {}) {
       s.average.map((p) => ({ time: T0 + (p.doy - 1) * 86400, value: p.pct })),
     );
     legend.push(
-      `<span><i style="background:#9598a1"></i>Average of ${s.completeYears} years</span>`,
+      `<span><i style="background:#9598a1"></i>Average of ${s.completeYears} full years</span>`,
     );
   }
   seasChart.timeScale().fitContent();
   el.querySelector("[data-legend]").innerHTML = legend.join("");
   const cell = (v) => {
-    if (v == null) return '<td class="muted">·</td>';
-    const a = Math.min(1, Math.abs(v) / 15);
-    const bg =
-      v >= 0
-        ? `rgba(8,153,129,${0.12 + a * 0.55})`
-        : `rgba(242,54,69,${0.12 + a * 0.55})`;
-    return `<td style="background:${bg}">${v >= 0 ? "+" : ""}${v.toFixed(1)}</td>`;
+    if (v == null) return "<td></td>";
+    return `<td style="background:${shade(v, 15)}">${fmtPct(v, 1).slice(0, -1)}</td>`;
   };
   el.querySelector("[data-table]").innerHTML =
-    `<table class="t seas-table"><thead><tr><th>Year</th>${MONTHS.map((m) => `<th>${m}</th>`).join("")}<th>Year</th></tr></thead><tbody>
+    `<table class="months seas-table"><thead><tr><th>Year</th>${MONTHS.map((m) => `<th>${m}</th>`).join("")}<th>Year</th></tr></thead><tbody>
     ${[...s.monthly]
       .reverse()
       .map(
         (r) =>
-          `<tr><td class="l"><b>${r.year}</b></td>${r.months.map(cell).join("")}${cell(r.total)}</tr>`,
+          `<tr><th>${r.year}</th>${r.months.map(cell).join("")}${cell(r.total)}</tr>`,
       )
       .join("")}
-    <tr class="seas-sum"><td class="l">Average</td>${s.monthAvg.map((m) => cell(m?.avg ?? null)).join("")}<td></td></tr>
-    <tr class="seas-sum"><td class="l">% of years up</td>${s.monthAvg.map((m) => `<td>${m ? `${Math.round(m.upPct)}%` : "·"}</td>`).join("")}<td></td></tr>
-  </tbody></table><p class="hint-text pad">Monthly moves in %. Past seasonality doesn't make next year's move.</p>`;
+    <tr class="seas-sum"><th>Average</th>${s.monthAvg.map((m) => cell(m?.avg ?? null)).join("")}<td></td></tr>
+    <tr><th>Years up</th>${s.monthAvg.map((m) => `<td class="none">${m ? `${Math.round(m.upPct)}%` : ""}</td>`).join("")}<td></td></tr>
+  </tbody></table><p class="hint-text pad">Each month's move in %. What a month did before doesn't say what it will do next.</p>`;
 }
 
 // ---------- financials ----------
@@ -233,7 +232,7 @@ export async function renderFinancials(el, app, opts = {}) {
       }))
       .reverse();
     const max = Math.max(...periods.map((x) => Math.abs(x.r || 0)), 1);
-    const money = (v) => (v == null ? "—" : !rev.raw ? `$${(v / 1e6).toFixed(1)}B` : exchange(sym) === "US" ? `$${(v / 1e9).toFixed(1)}B` : rupees(v));
+    const money = (v) => (v == null ? "–" : !rev.raw ? `$${(v / 1e6).toFixed(1)}B` : exchange(sym) === "US" ? `$${(v / 1e9).toFixed(1)}B` : rupees(v));
     bars = `<div class="fin-bars">${periods.map((x) => `<div class="fin-col"><div class="fin-stack"><div class="fin-bar rev" style="height:${(Math.abs(x.r || 0) / max) * 100}%" title="Revenue ${money(x.r)}"></div><div class="fin-bar ni ${x.n < 0 ? "neg" : ""}" style="height:${(Math.abs(x.n || 0) / max) * 100}%" title="Net income ${money(x.n)}"></div></div><div class="sub">${esc(x.p)}</div><div class="sub">${money(x.r)} · ${money(x.n)}</div></div>`).join("")}</div><div class="hint-text">Blue: revenue. ${document.documentElement.dataset.colours === "safe" ? "Second bar" : "Green"}: net profit.</div>`;
   }
   el.innerHTML = `<div class="tester"><div class="left">
@@ -242,24 +241,9 @@ export async function renderFinancials(el, app, opts = {}) {
       ${f.nextEarnings ? `<p class="hint-text">${esc(f.nextEarnings)}</p>` : ""}
       ${bars}
     </div><div class="right">
-      <div class="row-flex">${Object.entries(tables)
-        .filter(([, [, tb]]) => tb || f.kind !== "accounts")
-        .map(
-          ([k, [label, tb]]) =>
-            `<button class="btn small ${k === tab ? "primary" : ""}" data-tab="${k}" ${tb ? "" : "disabled"}>${label}</button>`,
-        )
-        .join(
-          "",
-        )}<span class="spacer"></span><select class="in" data-freq><option value="annual">Annual</option><option value="quarterly">Quarterly</option></select></div>
+      <div class="row-flex">${seg("table", Object.entries(tables).filter(([, [, tb]]) => tb).map(([k, [label]]) => [k, label]), tab)}<span class="spacer"></span>${seg("freq", [["annual", "Yearly"], ["quarterly", "Quarterly"]], freq)}</div>
       ${t ? `<table class="t"><thead><tr><th class="l"></th>${t.periods.map((p) => `<th>${esc(p)}</th>`).join("")}</tr></thead><tbody>${t.rows.map((r) => `<tr><td class="l">${esc(r.label)}</td>${r.values.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>` : '<p class="hint-text">Not available for this company.</p>'}
       <p class="hint-text">${esc(f.note || "")} Source: ${esc(f.source || "Nasdaq")}.</p>
     </div></div>`;
-  el.querySelector("[data-freq]").value = freq;
-  el.querySelector("[data-freq]").onchange = (e) =>
-    renderFinancials(el, app, { freq: e.target.value, tab });
-  el.querySelectorAll("[data-tab]").forEach(
-    (b) =>
-      (b.onclick = () =>
-        renderFinancials(el, app, { freq, tab: b.dataset.tab })),
-  );
+  el.querySelectorAll("[data-seg] button").forEach((b) => { b.onclick = () => renderFinancials(el, app, { freq, tab, [b.parentElement.dataset.seg === "freq" ? "freq" : "tab"]: b.dataset.v }); });
 }

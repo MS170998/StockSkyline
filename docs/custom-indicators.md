@@ -103,4 +103,4 @@ This indicator doesn't follow the format:
 - input "length": an int input needs a whole-number default
 ```
 
-Once it's loaded, an indicator works everywhere a built-in one does: on charts, inside other indicators, in the strategy tester, alerts and the screener.
+Once it's loaded, an indicator works everywhere a built-in one does: on charts, inside other indicators, in the strategy tester, alerts and the scanner.

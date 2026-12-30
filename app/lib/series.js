@@ -40,15 +40,35 @@ export function keepTf(list, tf, quick) {
 
 export const isIntraday = (tf) => parseTf(tf).seconds < 86400;
 
+// Yahoo's Indian history has days where a share's price jumps to several times itself and is back the next
+// day (28 July 2005 for Reliance and TCS). No share trades like that, so such a day is left out.
+export function dropGlitches(bars) {
+  return bars.filter((b, i) => {
+    const a = bars[i - 1]?.close, z = bars[i + 1]?.close;
+    return !(a > 0 && z > 0 && Math.abs(z / a - 1) < 0.15 && (b.close > a * 1.8 && b.close > z * 1.8 || b.close < a * 0.55 && b.close < z * 0.55));
+  });
+}
+
+// Yahoo's servers don't always agree: just after the close some answer with yesterday's Sensex and "no change".
+// So an index that has moved and is suddenly unchanged is not used, and the first answer that has moved always is.
+// Otherwise a price is only refused when it is older than the one we have.
+export function outdated(old, q, index) {
+  if (!old?.price) return false;
+  const still = !!index && q.changePct === 0, was = !!index && old.changePct === 0;
+  return still !== was ? still : q.time < old.time;
+}
+
 // Time left until the candle that opened at barStart closes: "09:58", "03:59:00", "18d 14:00".
 // Blank when that candle has already closed (market shut, or no live feed).
-export function barCountdown(barStart, tf, now) {
+// `closes` is when the day's trading ends, for shares.
+export function barCountdown(barStart, tf, now, closes = Infinity) {
   const { n, unit, seconds } = parseTf(tf);
   let end = barStart + seconds;
   if (unit === "M") {
     const d = new Date(barStart * 1000);
     end = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1) / 1000;
   }
+  if (seconds <= 86400) end = Math.min(end, closes);
   const left = Math.floor(end - now);
   if (left <= 0) return "";
   const p = (v) => String(v).padStart(2, "0");

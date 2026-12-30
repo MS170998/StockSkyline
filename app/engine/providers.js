@@ -24,6 +24,7 @@ import {
   nativeBase,
   isIntraday,
   MAX_BARS,
+  dropGlitches,
 } from "../lib/series.js";
 import { settings } from "./settings.js";
 import * as feeds from "./feeds.js";
@@ -845,7 +846,7 @@ async function yahooCandles(symbol, tf, limit, { fresh = false } = {}) {
     mark("yahoo", false, e);
     throw e;
   }
-  const out = parseYahoo(j, base);
+  const read = parseYahoo(j, base), out = base === "1D" && /\.(NS|BO)$/.test(symbol) ? dropGlitches(read) : read;
   mark("yahoo", true);
   // On US Thanksgiving 2026 Yahoo's GC=F bars stopped at 04:58 UTC while its last trade kept
   // moving, so gold sat 9 hours behind. A closed market has its last trade inside its last bar.
@@ -887,27 +888,8 @@ export function parseYahoo(j, tf) {
   return dedupe(out);
 }
 
-// ---------- India: NSE large caps (Nifty 100) through Yahoo ----------
-// Yahoo's spark endpoint answers without a login cookie and takes 20 symbols per request.
-// The list is the Nifty 50 and Nifty Next 50 (both Tata Motors halves after the demerger), checked
-// against Yahoo on 25 Nov 2026.
-const NSE_SECTORS = {
-  "Energy": "RELIANCE ONGC COALINDIA IOC BPCL GAIL",
-  "Technology": "TCS INFY HCLTECH WIPRO TECHM LTM NAUKRI",
-  "Financials": "HDFCBANK ICICIBANK SBIN BAJFINANCE KOTAKBANK AXISBANK BAJAJFINSV INDUSINDBK SBILIFE HDFCLIFE SHRIRAMFIN JIOFIN LICI PFC RECLTD BANKBARODA PNB CANBK CHOLAFIN BAJAJHLDNG ICICIGI ICICIPRULI IRFC",
-  "Telecom": "BHARTIARTL",
-  "Consumer": "ITC HINDUNILVR TITAN NESTLEIND BRITANNIA TATACONSUM TRENT ETERNAL DMART GODREJCP DABUR MARICO COLPAL UNITDSPR VBL INDHOTEL",
-  "Industrials": "LT ADANIENT ADANIPORTS BEL HAL SIEMENS ABB INDIGO IRCTC HAVELLS CGPOWER",
-  "Autos": "MARUTI M&M TMPV TMCV EICHERMOT BAJAJ-AUTO HEROMOTOCO TVSMOTOR BOSCHLTD MOTHERSON HYUNDAI",
-  "Healthcare": "SUNPHARMA CIPLA DRREDDY APOLLOHOSP DIVISLAB TORNTPHARM ZYDUSLIFE LUPIN",
-  "Materials": "ULTRACEMCO ASIANPAINT JSWSTEEL TATASTEEL GRASIM HINDALCO VEDL PIDILITIND AMBUJACEM SHREECEM JINDALSTEL",
-  "Utilities": "NTPC POWERGRID ADANIPOWER ADANIGREEN TATAPOWER",
-  "Real estate": "DLF LODHA",
-};
-export const NSE_TICKERS = Object.entries(NSE_SECTORS).flatMap(([sector, t]) =>
-  t.split(" ").map((ticker) => ({ ticker, sector })),
-);
-
+// ---------- Yahoo's latest prices, many at once ----------
+// The spark endpoint answers without a login cookie and takes 20 symbols per request.
 export function parseSpark(j) {
   return (j?.spark?.result || []).flatMap((r) => {
     const m = r.response?.[0]?.meta;
@@ -967,16 +949,6 @@ export async function sparkLines(symbols) {
     } catch { /* the list works without its lines */ }
   }
   return out;
-}
-
-export async function indiaScreener() {
-  return cached("screener:india", 60e3, async () => {
-    const sector = new Map(NSE_TICKERS.map((r) => [`${r.ticker}.NS`, r.sector]));
-    return (await yahooBatch([...sector.keys()])).map((r) => {
-      const ticker = r.yahoo.replace(/\.NS$/, "");
-      return { ticker, symbol: `NSE:${ticker}`, name: r.name, price: r.price, changePct: r.changePct, volume: r.volume, sector: sector.get(r.yahoo) || "", live: true };
-    });
-  });
 }
 
 // ---------- Nasdaq (US stocks, ETFs, NDX/COMP) ----------

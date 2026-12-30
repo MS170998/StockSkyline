@@ -5,7 +5,9 @@ import * as A from "./archive.js";
 import { csvObjects, num } from "./csv.js";
 import { INDICES, INDEX_BY_ID, INDEX_ALIASES } from "./indices.js";
 import { adjustSplits, metrics, beta, buildup, rotation, quadrant } from "../../lib/stock-metrics.js";
-import { tidyName } from "../../lib/india.js";
+import { findPatterns } from "../../lib/chart-patterns.js";
+import { tidyName, netDeals } from "../../lib/india.js";
+import * as figures from "./figures.js";
 import { settings } from "../settings.js";
 
 const NSE_DAYS = 130, BSE_DAYS = 25;
@@ -20,6 +22,7 @@ const S = {
   idxHist: new Map(), // NSE index name -> closes by day index (null when missing)
   idxLast: new Map(), // NSE index name -> last row
   rows: [], // the scanner table
+  past: new Map(), // days back -> strength rank of every share that day
   rowOf: new Map(),
   breadth: [],
   day: null,
@@ -31,6 +34,7 @@ const S = {
   progress: { step: "Waiting to start", done: 0, total: NSE_DAYS },
   ready: false,
   full: false,
+  settled: false, // every day that could be fetched is in, so a scan sees the same history each time
   error: null,
 };
 export const store = S;
@@ -50,7 +54,7 @@ async function loadNames(day) {
   ]);
   for (const name of ["nifty50", "niftybank", "niftynext50", "nifty100", "nifty200", "nifty500", "niftymidcap150", "niftysmallcap250"])
     A.reference(`members-${name}`, 7, () => A.csvFrom(A.PATHS.members(name)))
-      .then((r) => { if (r?.length) S.members[name] = new Set(r.map((x) => x.Symbol)); })
+      .then((r) => { if (r?.length) { S.members[name] = new Set(r.map((x) => x.Symbol)); tagIndexes(); } })
       .catch(() => {});
   const sector = new Map(total.map((r) => [r["ISIN Code"], r.Industry]));
   const proper = new Map([...eq, ...sme].map((r) => [r.SYMBOL, r["NAME OF COMPANY"] || r.NAME_OF_COMPANY]));
@@ -204,6 +208,18 @@ function movesByDay(h, total) {
   return out;
 }
 
+const GROUPS = { nifty50: "nifty 50", niftybank: "nifty bank", niftynext50: "nifty next 50", nifty100: "nifty 100", nifty200: "nifty 200", nifty500: "nifty 500", niftymidcap150: "midcap 150", niftysmallcap250: "smallcap 250" };
+function tagIndexes() {
+  const sets = Object.entries(GROUPS).filter(([k]) => S.members[k]);
+  for (const r of S.rows) if (r.ex === "NSE") r.idx = [...sets.filter(([k]) => S.members[k].has(r.t)).map(([, name]) => name), ...(r.fo ? ["futures"] : [])];
+}
+// Strength rank 1-99: where the share's blended 1, 3 and 6-month return sits among NSE shares.
+function rankStrength(list, set) {
+  const pool = list.map((r) => [r, r.r63 == null ? null : 0.4 * r.r63 + 0.3 * (r.r126 ?? r.r63) + 0.3 * (r.r21 ?? 0)]).filter(([, v]) => v != null).sort((a, b) => a[1] - b[1]);
+  pool.forEach(([r], i) => set(r, Math.max(1, Math.min(99, Math.ceil(((i + 1) / pool.length) * 99)))));
+}
+const near52 = (row) => [...(row.hi && row.h >= row.hi * 0.9999 ? ["high52"] : []), ...(row.lo && row.l <= row.lo * 1.0001 ? ["low52"] : [])];
+
 async function buildRows() {
   const caps = S.report?.caps || {}, w52 = S.report?.week52 || {}, bands = S.report?.bands || {};
   const total = S.days.nse.length, sameDay = S.fo?.day === S.day; // yesterday's bets don't explain today's price
@@ -237,21 +253,49 @@ async function buildRows() {
       tw: twin, sp: h.c.slice(-30).map((x) => +x.toPrecision(6)),
     };
     if (ex === "NSE" && total > 60 && h.c.length <= 10) row.sig.push("new-listing");
-    if (hi && h.c.length > 20 && row.h >= hi * 0.9999) row.sig.push("high52");
-    if (lo && h.c.length > 20 && row.l <= lo * 1.0001) row.sig.push("low52");
+    if (h.c.length > 20) row.sig.push(...near52(row));
+    row.sig.push(...findPatterns(h).map((x) => x.id));
     if (ex === "NSE" && bands[t] === "H") row.sig.push("upper-band");
     if (ex === "NSE" && bands[t] === "L") row.sig.push("lower-band");
     for (const key of ["chg", "r5", "r21", "r63", "r126", "vr", "rsi", "gap", "s20", "s50", "s100", "atr", "vol", "dp", "dpa", "fhi", "flo", "beta", "oic", "pcr", "vw", "pc"])
       if (typeof row[key] === "number") row[key] = Number.isFinite(row[key]) ? +row[key].toFixed(2) : null;
     rows.push(row);
   }
-  // Strength rank 1-99: where the stock's blended 1, 3 and 6-month return sits among NSE shares.
-  const blend = (r) => (r.r63 == null ? null : 0.4 * r.r63 + 0.3 * (r.r126 ?? r.r63) + 0.3 * (r.r21 ?? 0));
-  const pool = rows.filter((r) => r.ex === "NSE" && r.k === "stock" && blend(r) != null).sort((a, b) => blend(a) - blend(b));
-  pool.forEach((r, i) => { r.rs = Math.max(1, Math.min(99, Math.ceil(((i + 1) / pool.length) * 99))); });
+  rankStrength(rows.filter((r) => r.ex === "NSE" && r.k === "stock"), (r, v) => { r.rs = v; });
+  figures.apply(rows);
   S.rows = rows;
   S.rowOf = new Map(rows.map((r) => [r.s, r]));
+  S.past = new Map();
+  tagIndexes();
   S.breadth = breadth.filter((b) => b.up + b.down > 100);
+}
+// The same share `back` trading days ago, as the scanner would have shown it that evening, or null when it
+// didn't trade. Company figures are today's, set against the price of that day.
+export function asOf(row, back) {
+  const h = S.hist.get(row.s), end = S.days[row.ex.toLowerCase()].length - 1 - back;
+  let n = h.i.length;
+  while (n && h.i[n - 1] > end) n--;
+  if (n < 2 || h.i[n - 1] !== end) return null;
+  const was = Object.fromEntries(["o", "h", "l", "c", "v", "d"].map((k) => [k, h[k].slice(0, n)])), m = metrics(was), p = was.c[n - 1], k = p / row.p, by = (x) => (x == null ? x : x * k);
+  // The yearly high is known for today only. If it was made since, the highest price before that stands in.
+  const hi = row.hi && Math.max(...h.h.slice(n)) >= row.hi * 0.9999 ? Math.max(...was.h) : row.hi, lo = row.lo && Math.min(...h.l.slice(n)) <= row.lo * 1.0001 ? Math.min(...was.l) : row.lo;
+  const out = { ...row, ...m, p, o: was.o[n - 1], h: was.h[n - 1], l: was.l[n - 1], v: was.v[n - 1], to: was.v[n - 1] * p, cap: by(row.cap), pe: by(row.pe), pb: by(row.pb), hi, lo, fhi: hi ? (p / hi - 1) * 100 : null, flo: lo ? (p / lo - 1) * 100 : null, rs: strengthOn(back).get(row.s) ?? null };
+  out.sig.push(...near52(out), ...findPatterns(was).map((x) => x.id));
+  return out;
+}
+function strengthOn(back) {
+  if (S.past.has(back)) return S.past.get(back);
+  const end = S.days.nse.length - 1 - back, list = [], out = new Map();
+  for (const r of S.rows) if (r.ex === "NSE" && r.k === "stock") {
+    const { i, c } = S.hist.get(r.s);
+    let n = i.length;
+    while (n && i[n - 1] > end) n--;
+    const move = (k) => (n > k ? (c[n - 1] / c[n - 1 - k] - 1) * 100 : null);
+    if (n && i[n - 1] === end) list.push({ s: r.s, r21: move(21), r63: move(63), r126: move(126) });
+  }
+  rankStrength(list, (r, v) => out.set(r.s, v));
+  S.past.set(back, out);
+  return out;
 }
 function countBreadth(breadth, h) {
   let s20 = 0, s50 = 0;
@@ -301,14 +345,16 @@ export function parseReport(files) {
   for (const l of text(/^bm/i).split(/\r?\n/).slice(1)) {
     const r = line(l);
     const m = r && /^(\d{2}-[A-Z]{3}-\d{4})\s*:\s*(.*)$/.exec(r.rest);
-    if (m) meetings.push({ t: r.t, name: r.name, day: A.parseDay(m[1]), what: m[2].split(/\s+(?:To (?:consider|inform)|Pursuant to|has informed)/i)[0].replace(new RegExp(`\\s+${r.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*$`, "i"), "").replace(/\s*\/\s*/g, ", ").slice(0, 90) });
+    if (m) meetings.push({ t: r.t, name: r.name, day: A.parseDay(m[1]), what: tidyNotice(m[2]).replace(new RegExp(`\\s+${r.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*$`, "i"), "").replace(/\s*\/\s*/g, ", ").slice(0, 90) });
   }
   return { caps, actions, bands, news, meetings, etfs };
 }
 const WORDS = [[/^int(?:erim)?\.? ?div(?:idend)?\b[ -]*/, "interim dividend "], [/^(?:fin(?:al)?|fnl)\.? ?div(?:idend)?\b[ -]*/, "final dividend "], [/^spl?(?:ecial)?\.? ?div(?:idend)?\b[ -]*/, "special dividend "], [/^div(?:idend)?\b[ -]*/, "dividend "], [/^f\.?v\.? ?spl(?:i)?t (?:frm|from) /, "share split, face value "], [/\bfrm\b/, "from"], [/^bon(?:us)?\b[ -]*/, "bonus shares "], [/^r(?:igh)?ts?\b[ -]*(?=\d)/, "rights issue "]];
+// The first words of a board notice say what it is about. The legal wording after them is left out.
+const tidyNotice = (s) => s.split(/\s+(?:To (?:inter[- ]?alia,? )?(?:consider|inform|approve)|Prior intimation|Pursuant to|has informed|inter[- ]?alia)/i)[0];
 function tidyAction(p) {
   const s = WORDS.reduce((x, [re, to]) => x.replace(re, to), String(p || "").toLowerCase().replace(/\s+/g, " ").trim());
-  return s.replace(/\b(rs?e?)\.?\s*(?=\d)/g, "₹").replace(/ per (sh|share)\b.*$/, " per share")
+  return s.replace(/\s*@\s*prm\.?\s*rs?\.?\s*([\d.]+)/, " at a premium of ₹$1").replace(/\b(rs?e?)\.?\s*(?=\d)/g, "₹").replace(/\/-/g, "").replace(/ per (sh|share)\b.*$/, " per share")
     .replace(/^./, (c) => c.toUpperCase()).trim();
 }
 async function loadReport(day) {
@@ -437,7 +483,7 @@ async function run() {
   if (!latest) latest = A.daysOnDisk("nse").at(-1);
   if (!latest) throw new Error("Couldn't reach the exchanges' daily files. Check your internet connection.");
   if (S.full && latest === S.day) return catchUp(latest);
-  await Promise.all([loadNames(latest), loadReport(latest), latestDerivatives(latest), loadDeals(), A.loadDay("bse", latest).catch(() => null)]);
+  await Promise.all([loadNames(latest), loadReport(latest), latestDerivatives(latest), loadDeals(), figures.loadPe(latest), A.loadDay("bse", latest).catch(() => null)]);
   if (!S.names.size) throw new Error("Couldn't read the exchanges' list of companies.");
   for (const [t, name] of Object.entries(S.report.etfs)) { const n = S.names.get(`NSE:${t}`); if (n?.kind === "etf") n.name = name; }
   await buildHistory(); await buildRows();
@@ -455,13 +501,16 @@ async function run() {
   await loadParticipants(A.daysOnDisk("nse"));
   await buildHistory(); await buildRows();
   A.prune("nse", NSE_DAYS + 15); A.prune("bse", BSE_DAYS + 5); A.pruneReference(A.addDays(latest, -60));
-  S.full = !failed;
+  S.full = !failed; S.settled = true;
+  // Company accounts, the Nifty 500 first and then by size.
+  const order = S.rows.filter((r) => r.ex === "NSE" && r.k === "stock").map((r) => ({ t: r.t, yahoo: yahooSymbol(r.s), first: !!S.members.nifty500?.has(r.t), cap: r.cap || 0 })).sort((a, b) => b.first - a.first || b.cap - a.cap);
+  figures.collect(order, () => figures.apply(S.rows));
   S.progress = { step: failed ? "Some days are still missing; trying again soon" : "Ready", done: S.days.nse.length, total: S.days.nse.length };
 }
 // The exchanges publish the day's files over a few hours. Whatever was missing last time is asked for again.
 async function catchUp(day) {
   const was = [S.report?.day, S.fo?.day, S.bseDay, S.participants.at(-1)?.day].join();
-  await Promise.all([loadDeals(), S.report?.day === day ? null : loadReport(day), S.fo?.day === day ? null : latestDerivatives(day),
+  await Promise.all([loadDeals(), figures.loadPe(day).then(() => figures.apply(S.rows)), S.report?.day === day ? null : loadReport(day), S.fo?.day === day ? null : latestDerivatives(day),
     S.bseDay === day ? null : A.loadDay("bse", day).catch(() => null), S.participants.at(-1)?.day === day ? null : loadParticipants(A.daysOnDisk("nse"))]);
   const bse = A.daysOnDisk("bse").at(-1) || null;
   if ([S.report?.day, S.fo?.day, bse, S.participants.at(-1)?.day].join() !== was) { await buildHistory(); await buildRows(); }
@@ -500,25 +549,39 @@ export function sectorTable(rows = S.rows) {
 export function overview() {
   const main = S.rows.filter((r) => r.ex === "NSE" && r.k === "stock");
   const traded = main.filter((r) => r.to >= 5e7 && !r.sig.includes("new-listing")); // movers people can actually trade: over ₹5 crore today
-  const today = A.istDay();
   return {
     day: S.day, bseDay: S.bseDay, indices: indexRows(), sectors: sectorTable(), breadth: S.breadth,
     movers: { up: top(traded, "chg", 10).map(lite), down: top(traded, "chg", 10, 1).map(lite), busy: top(main, "to", 10).map(lite), volume: top(traded, "vr", 10).map(lite),
       delivery: top(traded.filter((r) => r.sig.includes("delivery")), "dp", 10).map(lite) },
     highs: main.filter((r) => r.sig.includes("high52")).length, lows: main.filter((r) => r.sig.includes("low52")).length,
     buildup: ["Long build-up", "Short build-up", "Short covering", "Long unwinding"].map((k) => ({ k, rows: top(main.filter((r) => r.bu === k).map((r) => ({ ...lite(r), oic: r.oic, a: Math.abs(r.oic) })), "a", 6) })),
-    participants: S.participants, deals: S.deals.slice(0, 40),
-    actions: (S.report?.actions || []).filter((a) => a.ex >= today).sort((a, b) => a.ex.localeCompare(b.ex)).slice(0, 60),
-    meetings: (S.report?.meetings || []).filter((m) => m.day >= today).sort((a, b) => a.day.localeCompare(b.day)).slice(0, 60),
+    participants: S.participants, deals: bigDeals(),
     news: (S.report?.news || []).slice(0, 80),
   };
 }
-export function rotationTable(benchmark = "Nifty 50") {
-  const bench = S.idxHist.get(benchmark) || [];
+// The 40 biggest that changed hands for good, and the 40 biggest bought and sold again the same day.
+const bigDeals = () => { const all = netDeals(S.deals); return [...all.filter((d) => !d.round).slice(0, 40), ...all.filter((d) => d.round).sort((a, b) => b.bought - a.bought).slice(0, 40)]; };
+/** Every sector's path against an index, day by day. */
+export function rotationTable(against = "Nifty 50") {
+  const bench = S.idxHist.get(against) || [];
   return INDICES.filter((i) => i.group === "sector").map((i) => {
-    const pts = rotation(S.idxHist.get(i.nse) || [], bench);
-    return pts.length > 1 ? { s: i.id, n: i.name.replace(/^Nifty /, ""), pts: pts.map((p) => ({ x: +p.x.toFixed(2), y: +p.y.toFixed(2) })), q: quadrant(pts.at(-1)) } : null;
+    const path = rotation(S.idxHist.get(i.nse) || [], bench);
+    return path.length > 1 ? { s: i.id, n: i.name.replace(/^Nifty /, ""), path: path.map((p) => ({ i: p.i, x: +p.x.toFixed(2), y: +p.y.toFixed(2), q: quadrant(p) })) } : null;
   }).filter(Boolean);
+}
+// Everything with a date: the companies' own notices to NSE and the option expiries. Notices of past days
+// are read from the reports already on this computer, so the days behind today stay filled in.
+export function events() {
+  const seen = new Set(), out = [], big = S.members.nifty500 || new Set(), capOf = (t) => S.rowOf.get(`NSE:${t}`)?.cap || 0;
+  const add = (kind, day, t, name, what) => { const key = `${kind}|${day}|${t}`; if (day && !seen.has(key)) { seen.add(key); out.push({ kind, day, s: t && `NSE:${t}`, title: t, name, what, big: big.has(t), cap: capOf(t) }); } };
+  for (const r of [S.report, ...A.savedReports().reverse()]) {
+    for (const a of r?.actions || []) add(/split|bonus|rights/i.test(a.what) ? "split" : "money", a.ex, a.t, a.name, tidyAction(a.what)); // reports saved by an older version have rougher wording
+    for (const m of r?.meetings || []) add(/result/i.test(m.what) ? "results" : "other", m.day, m.t, m.name, tidyNotice(m.what));
+  }
+  const ends = new Map();
+  for (const [t, e] of Object.entries(S.fo?.u || {})) for (const day of Object.keys(e.ch)) ends.set(day, [...(ends.get(day) || []), e.kind === "index" ? t : null]);
+  for (const [day, names] of ends) { const idx = names.filter(Boolean), stocks = names.length - idx.length; out.push({ kind: "expiry", day, title: idx.length > 2 ? "Index expiry" : idx.join(", ") || "Share expiry", what: `Last day of ${[idx.join(", "), stocks ? `${stocks} shares'` : ""].filter(Boolean).join(" and ")} options` }); }
+  return out;
 }
 export function stock(id) {
   const n = S.names.get(id), r = S.rowOf.get(id) || S.rowOf.get(twinOf(id)), idx = INDEX_BY_ID.get(id);
@@ -536,7 +599,7 @@ export function stock(id) {
     members: Object.entries(S.members).filter(([, set]) => t && set.has(t)).map(([k]) => k),
     delivery: h ? h.i.slice(-30).map((i, k, a) => { const j = h.i.length - a.length + k; return { day: S.days.nse[i], v: h.v[j], dp: h.v[j] ? +((h.d[j] / h.v[j]) * 100).toFixed(1) : null, up: j > 0 ? h.c[j] >= h.c[j - 1] : true }; }) : [],
     peers: n.sector && n.sector !== "ETF" ? top(S.rows.filter((x) => x.ex === "NSE" && x.sec === n.sector && x.s !== nseId && x.cap), "cap", 6).map(lite) : [],
-    actions: mine(S.report?.actions), news: mine(S.report?.news).slice(0, 8), meetings: mine(S.report?.meetings), deals: mine(S.deals), fo: !!(t && S.fo?.sum[t]),
+    actions: mine(S.report?.actions), news: mine(S.report?.news).slice(0, 8), meetings: mine(S.report?.meetings), deals: netDeals(mine(S.deals)), fo: !!(t && S.fo?.sum[t]),
   };
 }
 // The archive as a daily chart, for listings no free chart covers (and when every live source is down).
@@ -560,5 +623,5 @@ export function options(t) {
 export const optionNames = () => Object.entries(S.fo?.u || {}).map(([t, e]) => ({ t, kind: e.kind, n: e.kind === "index" ? t : nameOf(`NSE:${t}`) || t, to: S.rowOf.get(`NSE:${t}`)?.to || 0 }))
   .sort((a, b) => (a.kind === b.kind ? b.to - a.to || a.t.localeCompare(b.t) : a.kind === "index" ? -1 : 1)).map(({ to, ...x }) => x);
 
-export const status = () => ({ ready: S.ready, full: S.full, day: S.day, bseDay: S.bseDay, progress: S.progress, error: S.error, offline: settings.offline,
+export const status = () => ({ accounts: figures.progress(), ready: S.ready, full: S.full, day: S.day, bseDay: S.bseDay, progress: S.progress, error: S.error, offline: settings.offline,
   counts: { nse: [...S.names.values()].filter((n) => n.ex === "NSE").length, bse: [...S.names.values()].filter((n) => n.ex === "BSE").length, indices: INDICES.length, options: Object.keys(S.fo?.u || {}).length } });

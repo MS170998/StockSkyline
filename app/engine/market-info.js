@@ -140,8 +140,8 @@ export async function news(symbol) {
   if (sym.exchange === "NSE" || sym.exchange === "BSE") {
     const about = india.stock(sym.id);
     const filings = (about?.news || []).map((n) => ({ title: (n.text ? `${n.head}: ${n.text}` : n.head).slice(0, 180), url: "", source: "Exchange filing", time: null, summary: "" }));
-    const items = await cached(`news:${sym.id}`, 10 * 60e3, () => (india.isIndex(sym.id) ? company.marketNews() : company.companyNews(india.nameOf(sym.id) || sym.ticker))).catch(() => []);
-    return { items: [...filings, ...items], note: india.isIndex(sym.id) ? "Market headlines from The Economic Times and Mint" : `Headlines and exchange filings for ${india.nameOf(sym.id) || sym.ticker}` };
+    const items = await cached(`news:${sym.id}`, 10 * 60e3, () => (india.isIndex(sym.id) ? company.marketNews() : company.companyNews(india.nameOf(sym.id) || sym.ticker))).catch(() => null);
+    return { items: [...filings, ...(items || [])], note: !items ? `Headlines aren't loading right now${filings.length ? ", so these are only the exchange filings" : ". Try again in a few minutes"}.` : india.isIndex(sym.id) ? "The latest market headlines." : "" };
   }
   if (sym.exchange === "US") {
     const items = await cached(`news:${sym.ticker}`, 10 * 60e3, async () => {

@@ -67,13 +67,13 @@ export const TOOLS = [
     id: "long",
     label: "Long position",
     points: 2,
-    icon: '<rect x="4" y="5" width="16" height="7" fill="currentColor" fill-opacity=".25"/><rect x="4" y="12" width="16" height="7"/>',
+    icon: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 16V8M8.5 11.5L12 8l3.5 3.5"/>',
   },
   {
     id: "short",
     label: "Short position",
     points: 2,
-    icon: '<rect x="4" y="5" width="16" height="7"/><rect x="4" y="12" width="16" height="7" fill="currentColor" fill-opacity=".25"/>',
+    icon: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8.5 12.5L12 16l3.5-3.5"/>',
   },
   {
     id: "text",

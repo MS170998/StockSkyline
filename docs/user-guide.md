@@ -1,6 +1,9 @@
 # User guide
 
 - [Finding your way around](#finding-your-way-around)
+- [Find shares](#find-shares)
+- [Study one share](#study-one-share)
+- [Follow the market](#follow-the-market)
 - [Where the prices come from](#where-the-prices-come-from)
 - [Connect Upstox (optional, free)](#connect-upstox-optional-free)
 - [Use your own data key (optional)](#use-your-own-data-key-optional)
@@ -16,7 +19,42 @@ Ctrl+K (Cmd+K on a Mac) finds any share, page or command. For example, `reliance
 
 Alerts are checked every 15 seconds while the app is open. When it's closed, they stop.
 
-You can write your own scan on the Scanner page, for example `rsi < 30 and dma50 > 0 and turnover > 10cr`. Scans can be saved, turned into a watchlist or downloaded.
+## Find shares
+
+On the Scanner page, say what you want in everyday words, such as *midcap companies with high ROE and low debt*. The app shows the rule it made. Click the rule to change it. There is no AI in this: it knows a fixed set of words, and tells you which ones it left out.
+
+You can also write the rule yourself, for example `rsi < 30 and dma50 > 0 and turnover > 10cr`. **What can I write?** lists every word.
+
+- **Price, Company and Scores** switch the columns.
+- **Joined** shows when each share entered the scan and how far it has moved since. It looks back up to 40 trading days, and uses today's company figures for all of them. Scans on futures figures don't have it.
+- **New today only** keeps the shares that weren't in the scan at the last close.
+- **Alert me** tells you when a share joins. The whole market is checked every two minutes while the app is open.
+- Tick two to four shares to compare them side by side.
+
+Scans can be saved, turned into a watchlist or downloaded.
+
+**Scores** run from 1 to 99 and rank a share against every other NSE share. Quality, Value and Growth come from yearly accounts, Momentum and Low risk from prices. They rank published figures. They don't say what to buy.
+
+Company accounts come in slowly in the background, the Nifty 500 first. All of them take about an hour of having the app open, and they are fetched again after 14 days. Until then some shares have no figures. Shares listed only on BSE have no company accounts.
+
+To make a watchlist from a file, press **Add lists** above your watchlist, then **Choose a file**. It reads a CSV or text file with symbols, company names or ISINs.
+
+## Study one share
+
+The Details tab beside the chart describes the share in plain sentences, shows its scores, and compares it with others in its sector.
+
+It also names shapes it finds on the chart you have open, such as a double bottom or a narrowing triangle. **Draw it** puts the lines on the chart. A shape is something that has happened. It doesn't say what comes next.
+
+## Follow the market
+
+The Markets page has six tabs.
+
+- **Daily brief** shows the Nifty, the night's world markets, the levels the Nifty is between, today's events, your own lists and the headlines on one page. **Read aloud** says it all in short sentences with your computer's own voice.
+- **Movers** shows the sectors and shares that moved most, how many shares are above their 50-day average, and what foreign and Indian funds hold.
+- **Heatmap** shows the day in one picture, for Indian shares, US shares or coins. Bigger companies get bigger tiles.
+- **Rotation** shows which sectors are getting stronger. Press **Play** to watch the past weeks, or compare with another index.
+- **Calendar** shows results, dividends, splits, option expiries and big economic days for five weeks from this one. Pick every NSE share, the Nifty 500, US shares for the next five days, or only your own lists and holdings. **Smaller economic news** is off until you press it. **Add to my calendar** saves the ones ahead as a file that Google Calendar, Apple Calendar and Outlook can open.
+- **Deals and news** shows the large deals each buyer and seller made, company announcements and the headlines.
 
 ## Where the prices come from
 
@@ -76,7 +114,11 @@ Each key goes only to its own provider. `"account"` is `"practice"` for a demo a
 
 ## Test a strategy
 
-Build rules in the Strategy tester, or press **Edit as JSON**:
+In the Strategy tester, describe the strategy in everyday words, such as *buy when RSI goes below 30, sell when it goes above 60, stop loss 5%*, and press **Fill in the rules**. Check what it filled in before you run it.
+
+Under **Costs**, choose Indian charges for delivery, intraday or futures to count brokerage, STT, stamp duty and the rest on each trade. The report shows what they came to, every month's gain or loss, and the longest run of losing trades.
+
+You can also build the rules yourself, or press **Edit as JSON**:
 
 ```json
 {

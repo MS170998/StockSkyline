@@ -18,23 +18,26 @@ function parseAccounts(j, prefix) {
   }
   return out;
 }
+const ALL = [...Object.values(LINES).flat().map(([k]) => k), "OrdinarySharesNumber"];
+/** One company's figures by date, and the money they are in. Some Indian companies report in US dollars. */
+export async function figures(symbol, prefix = "annual", types = ALL) {
+  const res = await fetch(`https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}?type=${types.map((t) => prefix + t).join(",")}&period1=1400000000&period2=${Math.floor(Date.now() / 1000)}&merge=false`, { headers: UA, signal: AbortSignal.timeout(settings.timeout) });
+  if (!res.ok) throw Object.assign(new Error(`Yahoo returned HTTP ${res.status}`), { status: res.status });
+  const j = await res.json(), rows = (j?.timeseries?.result || []).flatMap((r) => r[r.meta?.type?.[0]] || []);
+  return { rows: parseAccounts(j, prefix), money: rows.find((x) => x?.currencyCode)?.currencyCode || null };
+}
 export async function accounts(symbol, quarterly, price, indian) {
-  const prefix = quarterly ? "quarterly" : "annual";
-  const types = [...Object.values(LINES).flat().map(([k]) => k), "OrdinarySharesNumber"];
-  const get = async (p) => {
-    const res = await fetch(`https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}?type=${types.map((t) => p + t).join(",")}&period1=1400000000&period2=${Math.floor(Date.now() / 1000)}&merge=false`, { headers: UA, signal: AbortSignal.timeout(settings.timeout) });
-    if (!res.ok) throw new Error(`Yahoo returned HTTP ${res.status}`);
-    return parseAccounts(await res.json(), p);
-  };
-  const [d, year] = await Promise.all([get(prefix), quarterly ? get("annual") : null]);
-  return describe(d, year || d, { price, indian, quarterly });
+  const [d, year] = await Promise.all([figures(symbol, quarterly ? "quarterly" : "annual"), quarterly ? figures(symbol) : null]);
+  return describe(d.rows, (year || d).rows, { price, indian, quarterly, money: d.money });
 }
 const newest = (row) => (row ? row[Object.keys(row).sort().at(-1)] : null);
-export function describe(d, y, { price, indian, quarterly }) {
-  const unit = indian ? 1e7 : 1e6, sign = indian ? "₹" : "$", loc = indian ? "en-IN" : "en-US";
+export function describe(d, y, { price, indian, quarterly, money }) {
+  const crore = indian && (money || "INR") === "INR"; // a price in rupees can't be set against profit in dollars
+  if (indian && !crore) price = null;
+  const unit = crore ? 1e7 : 1e6, sign = crore ? "₹" : "$", loc = crore ? "en-IN" : "en-US";
   const table = (lines) => {
     const periods = [...new Set(lines.flatMap(([k]) => Object.keys(d[k] || {})))].sort().reverse().slice(0, 5);
-    const rows = lines.filter(([k]) => d[k]).map(([k, label]) => ({ label, raw: periods.map((p) => d[k][p] ?? null), values: periods.map((p) => (d[k][p] == null ? "–" : `${d[k][p] < 0 ? "-" : ""}${sign}${Math.round(Math.abs(d[k][p]) / unit).toLocaleString(loc)}`)) }));
+    const rows = lines.filter(([k]) => d[k]).map(([k, label]) => ({ label, raw: periods.map((p) => d[k][p] ?? null), values: periods.map((p) => (d[k][p] == null ? "–" : `${d[k][p] < 0 ? "−" : ""}${sign}${Math.round(Math.abs(d[k][p]) / unit).toLocaleString(loc)}`)) }));
     return rows.length ? { periods: periods.map((p) => new Date(`${p}T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" })), rows } : null;
   };
   const income = table(LINES.income), balance = table(LINES.balance), cashflow = table(LINES.cashflow);
@@ -46,17 +49,21 @@ export function describe(d, y, { price, indian, quarterly }) {
   const cap = price && shares ? price * shares : null;
   const stats = [
     ["Market value", cap && (indian ? `₹${Math.round(cap / 1e7).toLocaleString("en-IN")} Cr` : `$${(cap / 1e9).toFixed(1)}B`)],
-    ["Price ÷ yearly profit (P/E)", eps > 0 && price ? (price / eps).toFixed(1) : null], ["Profit per share, last year", eps != null ? `${sign}${eps.toFixed(2)}` : null],
+    ["P/E, last full year", eps > 0 && price ? (price / eps).toFixed(1) : null], ["Profit per share, last year", eps != null ? `${sign}${eps.toFixed(2)}` : null],
     ["Price ÷ book value (P/B)", equity > 0 && cap ? (cap / equity).toFixed(2) : null], ["Return on equity", equity > 0 && profit != null ? pc(profit / equity) : null],
     ["Net profit margin", sales > 0 && profit != null ? pc(profit / sales) : null], ["Debt ÷ equity", equity > 0 && debt != null ? (debt / equity).toFixed(2) : null],
     ["Sales growth, yearly", grow(y.OperatingRevenue)], ["Profit growth, yearly", grow(y.NetIncome)],
   ].filter(([, v]) => v).map(([label, value]) => ({ label, value }));
   return { kind: "accounts", stats, income, balance, cashflow, ratios: null, nextEarnings: "", source: "Yahoo Finance",
-    note: `Figures are in ${indian ? "₹ crore" : "millions of US dollars"}${quarterly ? ", by quarter" : ", by financial year"}. The ratios use the last full year and today's price.` };
+    note: `Figures are in ${crore ? "₹ crore" : "millions of US dollars"}${quarterly ? ", by quarter" : ", by financial year"}. The ratios use the last full year${price ? " and today's price" : ""}.` };
 }
 
 // ---------- headlines ----------
-const plain = (s) => String(s || "").replace(/<!\[CDATA\[|\]\]>/g, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, "&").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+const plain = (s) => {
+  // Some papers send their text coded twice ("&amp;nbsp;"), so it is read twice.
+  const read = (t) => t.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, "&");
+  return read(read(String(s || "").replace(/<!\[CDATA\[|\]\]>/g, ""))).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+};
 export function parseRss(xml, source) {
   return [...String(xml).matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/g)].map(([, it]) => {
     const tag = (t) => plain(new RegExp(`<${t}\\b[^>]*>([\\s\\S]*?)</${t}>`).exec(it)?.[1]);

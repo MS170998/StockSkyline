@@ -1,209 +1,39 @@
-// Side panel (watchlist, alerts, calendar) and bottom panel (tester, screener, heatmap, editor).
+// Side panel (watchlist, details, alerts, news) and bottom panel (tester, seasonals, financials, editor).
 import {
   api,
   esc,
   fmtPrice,
   fmtPct,
-  fmtNum,
   ticker,
   exchange,
+  fmtDate,
 } from "./api.js";
-import { INDICATORS, BY_ID } from "../lib/indicators.js";
+import { BY_ID } from "../lib/indicators.js";
 import { askText, askYes } from "../bridge/ask.js";
 import { renderNews, renderSeasonals, renderFinancials } from "./research.js";
 import { mountQuantChecks } from "./quantui.js";
 import { makeResizable, LIMITS } from "./resize.js";
 import { moveSymbol, shownLists, sortSymbols, SORTS } from "./watchlist.js";
 import { renderDetails } from "./details.js";
-import { spark } from "./viz.js";
+import { spark, shade, pct } from "./viz.js";
+import { parseShares } from "../lib/broker-files.js";
 import * as live from "./live.js";
+import { understandStrategy } from "../lib/plain-strategy.js";
 import {
   backtest,
+  monthly,
   tradesCsv,
   EXAMPLE_STRATEGIES,
-  OPS,
   magnifierTf,
 } from "../lib/backtest.js";
 import { parseTf } from "../lib/series.js";
+import { PRICE, OP_LABEL, outputsOf, ruleHtml, bindRules, readRules, compileRules, toOperand, defaultRule } from "./rules.js";
 import { chartLocale } from "../lib/look.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const LW = window.LightweightCharts;
 const css = (n) =>
   getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-
-
-// ---------- operand picker (shared by tester, alerts, screener scans) ----------
-const PRICE = [
-  "close",
-  "open",
-  "high",
-  "low",
-  "volume",
-  "hl2",
-  "hlc3",
-  "ohlc4",
-];
-const OP_LABEL = {
-  ">": "is above",
-  "<": "is below",
-  ">=": "is at or above",
-  "<=": "is at or below",
-  crossesAbove: "crosses above",
-  crossesBelow: "crosses below",
-  crosses: "crosses",
-};
-const outputsOf = (def) => [
-  ...def.outputs.map((o) => o.key),
-  ...(def.id === "supertrend" ? ["direction"] : []),
-];
-const mainInput = (def) =>
-  (def.inputs || []).find((i) => i.type === "int" || i.type === "float");
-
-function operandHtml(o) {
-  const val =
-    o.kind === "line"
-      ? "l"
-      : o.kind === "value"
-        ? "v"
-        : o.kind === "price"
-          ? `p:${o.field}`
-          : `i:${o.id}`;
-  const opts = [
-    o.kind === "line" ? `<option value="l" selected>${esc(o.label || "Drawn line")}</option>` : "",
-    `<optgroup label="Price">${PRICE.map((f) => `<option value="p:${f}" ${val === `p:${f}` ? "selected" : ""}>${f === "close" ? "Price (close)" : f}</option>`).join("")}</optgroup>`,
-    `<option value="v" ${val === "v" ? "selected" : ""}>Value</option>`,
-    `<optgroup label="Indicators">${INDICATORS.filter((d) => d.outputs.length)
-      .map(
-        (d) =>
-          `<option value="i:${esc(d.id)}" ${val === `i:${d.id}` ? "selected" : ""}>${esc(d.name)}</option>`,
-      )
-      .join("")}</optgroup>`,
-  ].join("");
-  let extra = "";
-  if (o.kind === "value")
-    extra = `<input class="num" data-v type="number" step="any" value="${o.v ?? 0}">`;
-  if (o.kind === "ind") {
-    const def = BY_ID[o.id];
-    const mi = def && mainInput(def);
-    if (mi)
-      extra += `<input class="num" data-p="${mi.key}" type="number" step="any" title="${esc(mi.label)}" value="${o.params?.[mi.key] ?? mi.default}">`;
-    const outs = def ? outputsOf(def) : [];
-    if (outs.length > 1)
-      extra += `<select data-out>${outs.map((k) => `<option ${k === o.output ? "selected" : ""}>${k}</option>`).join("")}</select>`;
-  }
-  const lineData = o.kind === "line" ? ` data-line="${esc(JSON.stringify(o.line))}" data-label="${esc(o.label || "Drawn line")}"` : "";
-  return `<span class="operand"${lineData}><select data-kind>${opts}</select>${extra}</span>`;
-}
-
-function readOperand(span) {
-  const k = span.querySelector("[data-kind]").value;
-  if (k === "l") return { kind: "line", line: JSON.parse(span.dataset.line), label: span.dataset.label };
-  if (k === "v")
-    return {
-      kind: "value",
-      v: Number(span.querySelector("[data-v]")?.value || 0),
-    };
-  if (k.startsWith("p:")) return { kind: "price", field: k.slice(2) };
-  const id = k.slice(2),
-    def = BY_ID[id];
-  const params = {};
-  const p = span.querySelector("[data-p]");
-  if (p) params[p.dataset.p] = Number(p.value);
-  return {
-    kind: "ind",
-    id,
-    params,
-    output: span.querySelector("[data-out]")?.value || outputsOf(def)[0],
-  };
-}
-
-function ruleHtml(r) {
-  return `<div class="rule">${operandHtml(r.left)}<select data-op>${OPS.map((o) => `<option value="${o}" ${o === r.op ? "selected" : ""}>${OP_LABEL[o]}</option>`).join("")}</select>${operandHtml(r.right)}<button class="x" title="Remove">&times;</button></div>`;
-}
-
-function bindRules(container, onChange = () => {}) {
-  container.addEventListener("change", (e) => {
-    const span = e.target.closest(".operand");
-    if (span && e.target.matches("[data-kind]")) {
-      const k = e.target.value;
-      const o =
-        k === "v"
-          ? { kind: "value", v: 0 }
-          : k.startsWith("p:")
-            ? { kind: "price", field: k.slice(2) }
-            : {
-                kind: "ind",
-                id: k.slice(2),
-                params: {},
-                output: outputsOf(BY_ID[k.slice(2)])[0],
-              };
-      span.outerHTML = operandHtml(o);
-    }
-    onChange();
-  });
-  container.addEventListener("click", (e) => {
-    if (e.target.matches(".rule .x")) {
-      e.target.closest(".rule").remove();
-      onChange();
-    }
-  });
-}
-
-const readRules = (container) =>
-  [...container.querySelectorAll(".rule")].map((r) => {
-    const ops = r.querySelectorAll(".operand");
-    return {
-      left: readOperand(ops[0]),
-      op: r.querySelector("[data-op]").value,
-      right: readOperand(ops[1]),
-    };
-  });
-
-function compileRules(groups) {
-  const indicators = {};
-  const ref = (o) => {
-    if (o.kind === "line") return { line: o.line };
-    if (o.kind === "value") return Number(o.v);
-    if (o.kind === "price") return o.field;
-    const key = `${o.id}_${Object.values(o.params || {}).join("_")}`.replace(
-      /[^a-z0-9_]/gi,
-      "_",
-    );
-    indicators[key] = { id: o.id, params: o.params || {} };
-    return `${key}.${o.output}`;
-  };
-  const out = { indicators };
-  for (const [name, rules] of Object.entries(groups))
-    out[name] = rules.map((r) => ({
-      left: ref(r.left),
-      op: r.op,
-      right: ref(r.right),
-    }));
-  return out;
-}
-
-function toOperand(x, indicators) {
-  if (x && typeof x === "object" && x.line) return { kind: "line", line: x.line, label: "Drawn line" };
-  if (typeof x === "number") return { kind: "value", v: x };
-  if (PRICE.includes(x)) return { kind: "price", field: x };
-  const [k, out] = String(x).split(".");
-  const s = indicators[k];
-  const def = BY_ID[s?.id];
-  if (!def) return { kind: "value", v: 0 };
-  return {
-    kind: "ind",
-    id: s.id,
-    params: { ...(s.params || {}) },
-    output: out || s.output || outputsOf(def)[0],
-  };
-}
-
-const defaultRule = () => ({
-  left: { kind: "price", field: "close" },
-  op: "crossesAbove",
-  right: { kind: "ind", id: "ema", params: { length: 50 }, output: "value" },
-});
 
 // ==========================================================================================
 export function initPanels(app) {
@@ -213,8 +43,7 @@ export function initPanels(app) {
   let sideTab = "watchlist",
     bottomTab = "tester";
   const P = {};
-  const redraw = () => { if (bottomTab === "heatmap" && !bottomEl.classList.contains("collapsed")) drawHeatmap(); };
-  makeResizable(bottomEl, bottomEl.parentElement, { axis: "y", key: "bottom-height", limits: LIMITS.bottom, onResize: redraw });
+  makeResizable(bottomEl, bottomEl.parentElement, { axis: "y", key: "bottom-height", limits: LIMITS.bottom });
   makeResizable($(".side"), $(".main"), { axis: "x", key: "side-width", limits: LIMITS.side });
 
   // ---------- tabs ----------
@@ -262,7 +91,6 @@ export function initPanels(app) {
       details: () => renderDetails(side, app),
       watchlist: renderWatchlist,
       alerts: renderAlerts,
-      calendar: renderCalendar,
       news: () => renderNews(side, app),
     })[sideTab]();
   };
@@ -270,8 +98,6 @@ export function initPanels(app) {
     if (!bottomEl.classList.contains("collapsed"))
       ({
         tester: renderTester,
-        screener: renderScreener,
-        heatmap: renderHeatmap,
         seasonals: () => renderSeasonals(bottom, app),
         financials: () => renderFinancials(bottom, app),
         editor: renderEditor,
@@ -321,7 +147,7 @@ export function initPanels(app) {
   const showAll = () => !!app.state.watchlistShowAll;
   function renderWatchlist() {
     const names = Object.keys(app.state.watchlists);
-    side.innerHTML = `<div class="wl-head"><select class="in" id="wlSel"><option value="" ${showAll() ? "selected" : ""}>All lists</option>${names.map((n) => `<option ${!showAll() && n === app.state.activeWatchlist ? "selected" : ""}>${esc(n)}</option>`).join("")}</select><button class="btn small" id="wlReady" title="Add a ready-made list, such as the Nifty 50">Ready-made</button><button class="btn small" id="wlNew" title="New list">+ List</button><button class="btn small" id="wlDel" title="Delete this list">Delete</button></div>
+    side.innerHTML = `<div class="wl-head"><select class="in" id="wlSel"><option value="" ${showAll() ? "selected" : ""}>All lists</option>${names.map((n) => `<option ${!showAll() && n === app.state.activeWatchlist ? "selected" : ""}>${esc(n)}</option>`).join("")}</select><button class="btn" id="wlNew">Add list</button><button class="tb icon" id="wlDel" title="Delete the list ${esc(app.state.activeWatchlist)}" aria-label="Delete this list" ${showAll() || names.length < 2 ? "disabled" : ""}><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button></div>
       <div class="wl-add"><input class="in" id="wlAdd" type="search" placeholder="Add a share…" title="Add a share to ${esc(app.state.activeWatchlist)}" aria-label="Add a share to ${esc(app.state.activeWatchlist)}" role="combobox" aria-expanded="false" aria-controls="wlHits" autocomplete="off" autocorrect="off" spellcheck="false" style="flex:1;min-width:0"><select class="in" id="wlSort" style="width:auto" title="Sort the list">${Object.entries(SORTS).map(([k, l]) => `<option value="${k}" ${k === (app.state.watchlistSort || "own") ? "selected" : ""}>${l}</option>`).join("")}</select><div class="list wl-hits hidden" id="wlHits" role="listbox"></div></div><div id="wlRows"></div>`;
     $("#wlSel").onchange = (e) => {
       app.state.watchlistShowAll = !e.target.value;
@@ -335,17 +161,8 @@ export function initPanels(app) {
       app.persist();
       drawRows();
     };
-    $("#wlNew").onclick = async () => {
-      const n = (await askText("Name for the new list:"))?.trim();
-      if (!n || app.state.watchlists[n]) return;
-      app.state.watchlists[n] = [];
-      app.state.activeWatchlist = n;
-      app.persist();
-      renderWatchlist();
-    };
-    $("#wlReady").onclick = () => P.readyLists();
+    $("#wlNew").onclick = () => newList();
     $("#wlDel").onclick = async () => {
-      if (names.length < 2) return app.toast("Keep at least one list.");
       if (!(await askYes(`Delete the list "${app.state.activeWatchlist}"?`))) return;
       delete app.state.watchlists[app.state.activeWatchlist];
       app.state.activeWatchlist = Object.keys(app.state.watchlists)[0];
@@ -477,17 +294,42 @@ export function initPanels(app) {
     app.persist();
     showSide("watchlist");
     refreshQuotes();
-    app.toast(`Added the list “${n}” with ${syms.length} symbols.`);
+    app.toast(syms.length ? `Added the list “${n}” with ${syms.length} symbols.` : `Added the list “${n}”. Add shares to it in the box above the list.`);
   };
-  // Index members as a watchlist, from the exchange's own list.
-  P.readyLists = async () => {
-    let m;
-    try { m = (await api.indiaScan()).members; } catch (e) { return app.toast(e.message, "err"); }
+  // A list of your own, the members of an index, or the names in a file.
+  async function newList() {
+    const m = (await api.indiaScan().catch(() => null))?.members || {}; // an empty list needs no market data
     const sets = [["Nifty 50", m.nifty50], ["Nifty Bank", m.niftybank], ["Nifty Next 50", m.niftynext50]].filter(([, l]) => l?.length).map(([n, l]) => [n, l.map((t) => `NSE:${t}`)]);
     sets.push(["World markets", ["NSE:NIFTY", "BSE:SENSEX", "YAHOO:^GSPC", "YAHOO:^IXIC", "YAHOO:^DJI", "YAHOO:^FTSE", "YAHOO:^N225", "YAHOO:^HSI", "YAHOO:CL=F", "FX:XAUUSD", "YAHOO:INR=X", "BINANCE:BTCUSDT"]]);
-    const card = app.modal("Ready-made lists", `<div class="list">${sets.map(([n, l], i) => `<div class="item" data-i="${i}"><b>${esc(n)}</b><span class="meta">${l.length} symbols</span></div>`).join("")}</div>`);
+    const card = app.modal("Add a list", `<h4>A new empty list</h4><form class="row-flex" id="wlOwn"><input class="in" id="wlName" maxlength="40" placeholder="Name, such as Banks" aria-label="Name of the new list" autocomplete="off" style="flex:1"><button class="btn primary">Add</button></form>
+      <h4>Ready-made</h4><div class="list">${sets.map(([n, l], i) => `<div class="item" data-i="${i}"><b>${esc(n)}</b><span class="meta">${l.length} symbols</span></div>`).join("")}</div>
+      <h4>From a file</h4><p class="note" style="margin-top:0">A CSV or text file from your broker or another app, with symbols, company names or ISINs. The file stays on this computer.</p><button class="btn" id="wlFile">Choose a file</button><input type="file" id="wlPick" accept=".csv,.txt,.tsv,text/csv,text/plain" hidden>`);
+    const pick = card.querySelector("#wlPick"), name = card.querySelector("#wlName");
+    card.querySelector("#wlOwn").onsubmit = (e) => {
+      e.preventDefault();
+      const n = name.value.trim();
+      if (!n) return name.focus();
+      if (app.state.watchlists[n]) return app.toast(`You already have a list called “${n}”.`, "err");
+      app.closeModal();
+      P.addList(n, []);
+    };
+    name.focus();
+    card.querySelector("#wlFile").onclick = () => pick.click();
+    pick.onchange = async () => {
+      const f = pick.files[0];
+      if (!f) return;
+      try {
+        const rows = parseShares(await f.text());
+        app.toast(`Looking up ${rows.length} share${rows.length === 1 ? "" : "s"}…`);
+        const got = await api.matchShares(rows), missed = rows.filter((_, i) => !got[i]).map((r) => r.symbol || r.isin), found = [...new Set(got.filter(Boolean))];
+        if (!found.length) return app.toast("None of the names in that file matched a share.", "err");
+        app.closeModal();
+        P.addList(f.name.replace(/\.[^.]+$/, "").slice(0, 40) || "From a file", found);
+        if (missed.length) app.toast(`Couldn't match ${missed.length}: ${missed.slice(0, 6).join(", ")}${missed.length > 6 ? "…" : ""}`, "err", 9000);
+      } catch (e) { app.toast(e.message, "err"); }
+    };
     card.querySelector(".list").onclick = (e) => { const it = e.target.closest("[data-i]"); if (it) { app.closeModal(); P.addList(...sets[+it.dataset.i]); } };
-  };
+  }
   function drawRows() {
     const box = $("#wlRows");
     if (!box) return;
@@ -529,8 +371,8 @@ export function initPanels(app) {
   // ======================= ALERTS =======================
   async function renderAlerts() {
     side.innerHTML =
-      '<div class="pad row-flex"><button class="btn primary" id="alNew">New alert</button><button class="btn" id="alPerm">Desktop notifications</button></div><div id="alList"></div><h4 class="pad" style="margin:0;padding-bottom:0">Recent</h4><div id="alLog"></div>';
-    $("#alNew").onclick = () => openAlertDialog();
+      '<div class="pad row-flex"><button class="btn primary" id="alNew">New alert</button><button class="btn" id="alPerm">Turn on notifications</button></div><div id="alList"></div><h4 class="pad side-h">Went off lately</h4><div id="alLog"></div>';
+    $("#alNew").onclick = () => app.newAlert();
     const perm = $("#alPerm");
     if (!("Notification" in window) || Notification.permission === "granted")
       perm.remove();
@@ -543,7 +385,7 @@ export function initPanels(app) {
       list
         .map(
           (a) =>
-            `<div class="card" data-id="${a.id}"><div class="top"><div><b>${a.watchlist ? `Watchlist: ${esc(a.watchlist)}` : esc(ticker(a.symbol))}</b> <span class="muted">${esc(a.tf)}</span><div>${esc(describeAlert(a))}</div><div class="sub">${a.active ? "Active" : "Stopped"} · ${{ once: "only once", oncePerBar: "once per bar", oncePerBarClose: "once per bar close" }[a.trigger] || a.trigger}${a.webhook ? " · webhook" : ""}${a.fired ? ` · fired ${a.fired}x` : ""}</div></div><div class="row-flex" style="flex-wrap:nowrap"><button class="btn small" data-act="toggle">${a.active ? "Stop" : "Restart"}</button><button class="btn small danger" data-act="del">Delete</button></div></div></div>`,
+            `<div class="card" data-id="${a.id}"><div class="top"><div><b>${a.scan ? `Scan: ${esc(a.scan.name)}` : a.watchlist ? `Watchlist: ${esc(a.watchlist)}` : esc(ticker(a.symbol))}</b> <span class="muted">${a.scan ? "" : esc(a.tf)}</span><div>${esc(describeAlert(a))}</div><div class="sub">${a.active ? "Active" : "Stopped"} · ${a.scan ? "when a share joins" : { once: "only once", oncePerBar: "once per bar", oncePerBarClose: "once per bar close" }[a.trigger] || a.trigger}${a.webhook ? " · webhook" : ""}${a.fired ? ` · fired ${a.fired}x` : ""}</div></div><div class="row-flex" style="flex-wrap:nowrap"><button class="btn small" data-act="toggle">${a.active ? "Stop" : "Restart"}</button><button class="btn small danger" data-act="del">Delete</button></div></div></div>`,
         )
         .join("") ||
       '<div class="pad hint-text">No alerts yet. They are checked while the app is open, even when its window is minimised.</div>';
@@ -552,9 +394,9 @@ export function initPanels(app) {
         .slice(0, 30)
         .map(
           (e) =>
-            `<div class="card"><div>${esc(e.text)}</div><div class="sub">${new Date(e.at).toLocaleString()}${e.webhook ? ` · webhook ${esc(e.webhook)}` : ""}</div></div>`,
+            `<div class="card"><div>${esc(e.text)}</div><div class="sub">${fmtDate(e.at, true)}${e.webhook ? ` · webhook ${esc(e.webhook)}` : ""}</div></div>`,
         )
-        .join("") || '<div class="pad hint-text">Nothing has fired yet.</div>';
+        .join("") || '<div class="pad hint-text">Nothing has gone off yet.</div>';
     $("#alList").onclick = async (e) => {
       const btn = e.target.closest("[data-act]");
       if (!btn) return;
@@ -571,6 +413,7 @@ export function initPanels(app) {
     };
   }
   function describeAlert(a) {
+    if (a.scan) return a.scan.q;
     if (a.message) return a.message;
     const name = (x) => {
       if (typeof x === "number") return fmtPrice(x);
@@ -596,10 +439,10 @@ export function initPanels(app) {
     }];
     const card = app.modal(
       "Create alert",
-      `<div class="form-grid"><label class="field">Symbol<input id="aSym" value="${esc(preset.symbol || p?.cfg.symbol || "")}"></label><label class="field">Check<select id="aScope"><option value="">Just this symbol</option>${Object.keys(app.state.watchlists || {}).map((n) => `<option value="${esc(n)}">Every symbol on ${esc(n)}</option>`).join("")}</select></label><label class="field">Timeframe<input id="aTf" value="${esc(p?.cfg.tf || "1h")}"></label></div>
+      `<div class="form-grid three"><label class="field">Symbol<input id="aSym" value="${esc(preset.symbol || p?.cfg.symbol || "")}"></label><label class="field">Check<select id="aScope"><option value="">Just this symbol</option>${Object.keys(app.state.watchlists || {}).map((n) => `<option value="${esc(n)}">Every symbol on ${esc(n)}</option>`).join("")}</select></label><label class="field">Timeframe<input id="aTf" value="${esc(p?.cfg.tf || "1h")}"></label></div>
       <h4>Conditions</h4><div class="rules" id="aRule">${rules.map(ruleHtml).join("")}</div>
-      <div class="row-flex"><button class="btn small" id="aAdd">+ Condition</button><label class="field" style="flex-direction:row;align-items:center;gap:6px">Fire when<select id="aMatch"><option value="all">all are true</option><option value="any">any is true</option></select></label><span class="hint-text">Up to 5.</span></div>
-      <div class="form-grid"><label class="field">Trigger<select id="aTrig"><option value="once">Only once</option><option value="oncePerBar">Once per bar</option><option value="oncePerBarClose">Once per bar close</option></select></label><label class="field">Message (optional)<input id="aMsg" placeholder="BTC broke out"></label></div>
+      <div class="row-flex"><button class="btn small" id="aAdd">Add condition</button><label class="field" style="flex-direction:row;align-items:center;gap:6px">Go off when<select id="aMatch"><option value="all">all are true</option><option value="any">any is true</option></select></label><span class="hint-text">Up to 5.</span></div>
+      <div class="form-grid"><label class="field">Trigger<select id="aTrig"><option value="once">Only once</option><option value="oncePerBar">Once per bar</option><option value="oncePerBarClose">Once per bar close</option></select></label><label class="field">Message (optional)<input id="aMsg" placeholder="What to say when it goes off"></label></div>
       <h4>Also send to (optional)</h4><div class="row-flex"><input class="in" id="aHook" placeholder="Discord, Slack or Telegram webhook URL" style="flex:1"><button class="btn" id="aTest">Test</button></div>
       <p class="hint-text">Telegram: https://api.telegram.org/bot&lt;token&gt;/sendMessage?chat_id=&lt;your id&gt;. Alerts are checked every 15 seconds while the app runs.</p>`,
       {
@@ -655,54 +498,6 @@ export function initPanels(app) {
     };
   }
 
-  // ======================= CALENDAR =======================
-  let calFilter = "High", calView = "economic", calMine = false;
-  async function renderCalendar() {
-    side.innerHTML = `<div class="pad row-flex"><select class="in" id="calV"><option value="economic">Economic</option><option value="earnings">Earnings</option><option value="dividends">Dividends</option></select><span class="spacer"></span>${
-      calView === "economic"
-        ? '<select class="in" id="calF"><option value="all">All</option><option value="Medium">Medium + high</option><option value="High">High impact</option></select>'
-        : `<label class="hint-text"><input type="checkbox" id="calMine" ${calMine ? "checked" : ""}> My watchlists</label>`
-    }</div><div id="calList" class="pad hint-text">Loading…</div>`;
-    $("#calV").value = calView;
-    $("#calV").onchange = (e) => { calView = e.target.value; renderCalendar(); };
-    if ($("#calF")) { $("#calF").value = calFilter; $("#calF").onchange = (e) => { calFilter = e.target.value; renderCalendar(); }; }
-    if ($("#calMine")) $("#calMine").onchange = (e) => { calMine = e.target.checked; renderCalendar(); };
-    const list = $("#calList");
-    const dayHead = (label) => `<h4 class="pad" style="margin:0;padding-bottom:0">${esc(label)}</h4>`;
-    const fmtDay = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
-    const mine = new Set(Object.values(app.state.watchlists || {}).flat());
-    try {
-      if (calView === "economic") {
-        const rows = await api.calendar();
-        const keep = (r) => calFilter === "all" || r.impact === "High" || (calFilter === "Medium" && r.impact === "Medium");
-        let day = "";
-        list.className = "";
-        list.innerHTML = rows.filter(keep).map((r) => {
-          const d = new Date(r.date);
-          const label = d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
-          const head = label !== day ? dayHead((day = label)) : "";
-          return `${head}<div class="card"><div class="top"><span><b>${esc(r.country)}</b> ${esc(r.title)}</span><span class="impact-${esc(r.impact)}">${esc(r.impact)}</span></div><div class="sub">${d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}${r.forecast ? ` · forecast ${esc(r.forecast)}` : ""}${r.previous ? ` · previous ${esc(r.previous)}` : ""}</div></div>`;
-        }).join("") || '<div class="pad hint-text">Nothing at this impact level this week.</div>';
-        return;
-      }
-      const rows = (await (calView === "earnings" ? api.earnings(5) : api.dividends(5))).filter((r) => !calMine || mine.has(r.symbol));
-      rows.sort((x, y) => x.date.localeCompare(y.date) || (mine.has(y.symbol) - mine.has(x.symbol)) || (y.marketCap || 0) - (x.marketCap || 0));
-      let day = "";
-      list.className = "";
-      list.innerHTML = rows.slice(0, 250).map((r) => {
-        const head = r.date !== day ? dayHead(fmtDay((day = r.date))) : "";
-        const star = mine.has(r.symbol) ? ' <span class="up" title="On your watchlist">●</span>' : "";
-        const sub = calView === "earnings"
-          ? `${esc(r.when)}${r.epsForecast ? ` · EPS forecast ${esc(r.epsForecast)}` : ""}${r.lastYearEps ? ` · last year ${esc(r.lastYearEps)}` : ""}${r.marketCap ? ` · cap ${fmtNum(r.marketCap)}` : ""}`
-          : `${r.amount != null ? `${fmtPrice(r.amount)} a share` : ""}${r.payDate ? ` · paid ${esc(r.payDate)}` : ""}${r.annual ? ` · ${fmtPrice(r.annual)} a year` : ""}`;
-        return `${head}<div class="card cal-row" data-sym="${esc(r.symbol)}" style="cursor:pointer"><div class="top"><span><b>${esc(r.ticker)}</b>${star} <span class="muted">${esc((r.name || "").slice(0, 34))}</span></span></div><div class="sub">${sub}</div></div>`;
-      }).join("") || `<div class="pad hint-text">${calMine ? "None of your watchlist symbols in the next five trading days." : "Nothing listed for the next five trading days."}</div>`;
-      list.onclick = (e) => { const row = e.target.closest(".cal-row"); if (row) app.setSymbol(row.dataset.sym); };
-    } catch (e) {
-      list.textContent = `Calendar unavailable: ${e.message}`;
-    }
-  }
-
   // ======================= STRATEGY TESTER =======================
   let lastResult = null,
     equityChart = null;
@@ -720,12 +515,15 @@ export function initPanels(app) {
       feePct: 0.1,
       slippagePct: 0.05,
       spreadPct: 0,
+      charges: "",
       intrabar: "worst",
     },
   };
+  // Settings a saved or pasted strategy may bring with it.
+  const MONEY = ["initialCapital", "positionPct", "feePct", "slippagePct", "spreadPct", "charges", "intrabar"];
   // Imported strategies are text from anywhere: settings come back as plain numbers or a known option.
   const cleanSetting = (k, v) =>
-    k === "intrabar" ? (["worst", "ohlc", "magnifier"].includes(v) ? v : "worst") : Number(v) || 0;
+    k === "intrabar" ? (["worst", "ohlc", "magnifier"].includes(v) ? v : "worst") : k === "charges" ? (["delivery", "intraday", "futures"].includes(v) ? v : "") : Number(v) || 0;
   function strategyToUi(s) {
     const ind = s.indicators || {};
     const g = (k) =>
@@ -760,11 +558,12 @@ export function initPanels(app) {
 
   function renderTester() {
     const group = (k, title) =>
-      `<h4>${title}</h4><div class="rules" data-g="${k}">${(tState.groups[k] || []).map(ruleHtml).join("")}</div><button class="btn small" data-add="${k}">+ Condition</button>`;
+      `<h4>${title}</h4><div class="rules" data-g="${k}">${(tState.groups[k] || []).map(ruleHtml).join("")}</div><button class="btn small" data-add="${k}">Add condition</button>`;
     const num = (k, label, step = "any") =>
       `<label class="field">${label}<input data-s="${k}" type="number" step="${step}" value="${esc(tState.settings[k])}"></label>`;
     const saved = Object.keys(app.state.strategies || {});
     bottom.innerHTML = `<div class="tester"><div class="left">
+      <h4 style="margin-top:0">Describe it</h4><form class="row-flex" id="tSay"><input class="in" id="tWords" style="flex:1;min-width:220px" autocomplete="off" value="${esc(tState.words || "")}" placeholder="Buy when RSI goes below 30, sell when it goes above 60, stop loss 5%" aria-label="Describe a strategy"><button class="btn">Fill in the rules</button></form><p class="hint-text" id="tRead" role="status">${tState.read || "Say it in everyday words and the rules below are filled in for you to check. Or build them yourself."}</p>
       <div class="row-flex"><select class="in" id="tPreset"><option value="">Load a strategy…</option><optgroup label="Examples">${Object.keys(
         EXAMPLE_STRATEGIES,
       )
@@ -776,7 +575,7 @@ export function initPanels(app) {
       ${group("entryLong", "Buy (enter long) when")}${group("exitLong", "Sell (exit long) when")}${group("entryShort", "Enter short when")}${group("exitShort", "Exit short when")}
       <h4>Exits</h4><div class="row-flex"><label class="field">Exit when<select class="in" data-s="exitMatch"><option value="all"${tState.settings.exitMatch === "any" ? "" : " selected"}>all exit conditions are true</option><option value="any"${tState.settings.exitMatch === "any" ? " selected" : ""}>any one exit condition is true</option></select></label>${num("maxBarsInTrade", "Exit after this many bars (0 = off)", 1)}</div>
       <h4>Risk</h4><div class="row-flex">${num("stopLossPct", "Stop loss %")}${num("takeProfitPct", "Take profit %")}${num("trailingStopPct", "Trailing stop %")}</div>
-      <h4>Money</h4><div class="row-flex">${num("initialCapital", "Starting capital")}${num("positionPct", "Position size %")}${num("feePct", "Fee % per side")}${num("slippagePct", "Slippage % per side")}${num("spreadPct", "Spread % (bid to ask)")}<button class="btn small" id="tSpread" title="Read the live bid and ask (crypto)">Live spread</button></div>
+      <h4>Money</h4><div class="row-flex">${num("initialCapital", "Starting capital")}${num("positionPct", "Position size %")}<label class="field">Costs<select class="in" data-s="charges">${[["", "A fee in %"], ["delivery", "Indian charges: delivery"], ["intraday", "Indian charges: intraday"], ["futures", "Indian charges: futures"]].map(([v, t]) => `<option value="${v}"${tState.settings.charges === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>${num("feePct", "Fee % per side")}${num("slippagePct", "Slippage % per side")}${num("spreadPct", "Spread % (bid to ask)")}<button class="btn small" id="tSpread" title="Read the live bid and ask (crypto)">Live spread</button></div>
       <h4>Fills inside a bar</h4><div class="row-flex"><label class="field">Stops and targets<select class="in" data-s="intrabar">${[
         ["worst", "Stop first when a bar touches both (cautious)"],
         ["ohlc", "Open, nearer extreme, far extreme, close"],
@@ -805,18 +604,26 @@ export function initPanels(app) {
         : app.state.strategies[v.slice(3)];
       strategyToUi(s);
       tState.name = v.slice(3);
-      for (const k of [
-        "initialCapital",
-        "positionPct",
-        "feePct",
-        "slippagePct",
-        "spreadPct",
-        "intrabar",
-      ])
+      for (const k of MONEY)
         if (s[k] != null) tState.settings[k] = cleanSetting(k, s[k]);
       renderTester();
     };
     $("#tRun").onclick = runTester;
+    const cost = bottom.querySelector('[data-s="charges"]'), fee = bottom.querySelector('[data-s="feePct"]').closest("label");
+    (cost.onchange = () => { fee.hidden = !!cost.value; })();
+    $("#tSay").onsubmit = (e) => {
+      e.preventDefault();
+      const words = $("#tWords").value.trim();
+      if (!words) return;
+      const { strategy, notes, skipped } = understandStrategy(words);
+      if (!strategy) { $("#tRead").textContent = "I couldn't find when to buy in that. Try “buy when the 20 day EMA crosses above the 50 day EMA, sell when RSI goes above 70”."; return; }
+      readTester(); // keep the money settings as they are on screen
+      strategyToUi(strategy);
+      tState.words = words;
+      tState.name = "";
+      tState.read = esc(["The rules below are filled in. Check them, then press Run on chart.", ...notes, skipped.length ? `I couldn't use: ${skipped.map((x) => `“${x}”`).join(", ")}.` : ""].filter(Boolean).join(" "));
+      renderTester();
+    };
     let impKind = "bars";
     const pickFile = (kind) => {
       impKind = kind;
@@ -879,14 +686,7 @@ export function initPanels(app) {
         try {
           const s = JSON.parse(card.querySelector("#tJ").value);
           strategyToUi(s);
-          for (const k of [
-            "initialCapital",
-            "positionPct",
-            "feePct",
-            "slippagePct",
-            "spreadPct",
-            "intrabar",
-          ])
+          for (const k of MONEY)
             if (s[k] != null) tState.settings[k] = cleanSetting(k, s[k]);
           app.closeModal();
           renderTester();
@@ -939,7 +739,7 @@ export function initPanels(app) {
           position: t.side === "long" ? "aboveBar" : "belowBar",
           shape: "circle",
           color: t.pnl >= 0 ? "#089981" : "#f23645",
-          text: `${t.pnlPct >= 0 ? "+" : ""}${t.pnlPct.toFixed(1)}%`,
+          text: fmtPct(t.pnlPct, 1),
         },
       ]);
       p.render(false);
@@ -949,16 +749,23 @@ export function initPanels(app) {
     }
   }
 
+  // Every month's gain or loss, one row a year.
+  function monthsHtml(equity) {
+    const years = monthly(equity).slice(-30).reverse(), cell = (v, cap) => (v == null ? "<td></td>" : Math.abs(v) < 0.05 ? '<td class="none">0</td>' : `<td style="background:${shade(v, cap)}">${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(Math.abs(v) < 10 ? 1 : 0)}</td>`);
+    const flat = years.flatMap((y) => y.months).filter((v) => v != null), up = flat.filter((v) => v > 0).length, moved = flat.filter((v) => v !== 0).length;
+    if (flat.length < 2) return "";
+    return `<h4>Month by month, in %</h4><p class="hint-text">${up} of ${moved} months with a change made money. The best was ${pct(Math.max(...flat), 1)} and the worst ${pct(Math.min(...flat), 1)}.</p><div class="scroll-x"><table class="months"><thead><tr><th></th>${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map((m) => `<th>${m}</th>`).join("")}<th>Year</th></tr></thead><tbody>${years.map((y) => `<tr><th>${y.year}</th>${y.months.map((v) => cell(v, 8)).join("")}${cell(y.total, 30)}</tr>`).join("")}</tbody></table></div>`;
+  }
   function showResult(r) {
     const out = $("#tOut");
     if (!out) return;
     const s = r.stats;
     const stat = (k, v, cls = "") =>
-      `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v ?? "—"}</div></div>`;
-    const pc = (v) => (v == null ? "—" : `${v >= 0 ? "+" : ""}${v}%`);
-    out.innerHTML = `<div class="row-flex"><b>${esc(ticker(r.symbol))} ${esc(r.tf)}</b><span class="hint-text">${r.bars.length} bars · ${new Date(r.bars[0].time * 1000).toLocaleDateString()} to ${new Date(r.bars.at(-1).time * 1000).toLocaleDateString()} · ${esc(s.feesAndSlippage)} · ${esc(s.fills)}</span><span class="spacer"></span><button class="btn small" id="tCsv">Export trades (CSV)</button><button class="btn small" id="tClear">Clear chart marks</button></div>
-      <div class="stats">${stat("Net profit", pc(s.netProfitPct), s.netProfitPct >= 0 ? "up" : "down")}${stat("Buy and hold", pc(s.buyHoldPct), s.buyHoldPct >= 0 ? "up" : "down")}${stat("Max drawdown", s.maxDrawdownPct == null ? "—" : `-${s.maxDrawdownPct}%`, "down")}${stat("Trades", s.totalTrades)}${stat("Win rate", s.winRatePct == null ? "—" : `${s.winRatePct}%`)}${stat("Profit factor", s.profitFactor)}${stat("Sharpe", s.sharpe)}${stat("Sortino", s.sortino)}${stat("Avg trade", pc(s.avgTradePct))}${stat("Time in market", s.exposurePct == null ? "—" : `${s.exposurePct}%`)}</div>
+      `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v ?? "–"}</div></div>`;
+    out.innerHTML = `<div class="row-flex"><b>${esc(ticker(r.symbol))} ${esc(r.tf)}</b><span class="hint-text">${r.bars.length.toLocaleString("en-IN")} bars · ${fmtDate(r.bars[0].time * 1000)} to ${fmtDate(r.bars.at(-1).time * 1000)} · ${esc(s.feesAndSlippage)} · ${esc(s.fills)}</span><span class="spacer"></span><button class="btn small" id="tCsv">Download trades (CSV)</button><button class="btn small" id="tClear">Clear chart marks</button></div>
+      <div class="stats">${stat("Net profit", fmtPct(s.netProfitPct), s.netProfitPct >= 0 ? "up" : "down")}${stat("Buy and hold", fmtPct(s.buyHoldPct), s.buyHoldPct >= 0 ? "up" : "down")}${stat("Max drawdown", s.maxDrawdownPct == null ? "–" : `${s.maxDrawdownPct ? "−" : ""}${s.maxDrawdownPct}%`, "down")}${stat("Trades", s.totalTrades)}${stat("Win rate", s.winRatePct == null ? "–" : `${s.winRatePct}%`)}${stat("Profit factor", s.profitFactor)}${stat("Sharpe", s.sharpe)}${stat("Sortino", s.sortino)}${stat("Avg trade", fmtPct(s.avgTradePct))}${stat("Time in market", s.exposurePct == null ? "–" : `${s.exposurePct}%`)}${stat("Most wins in a row", s.longestWins)}${stat("Most losses in a row", s.longestLosses)}${stat("Paid in costs", s.chargesPaid == null ? "–" : fmtPrice(s.chargesPaid))}</div>
       <div class="equity" id="tEq"></div>
+      <div id="tMonths">${monthsHtml(r.equity)}</div>
       <div id="tQuant"></div>
       <table class="t"><thead><tr><th>Side</th><th>Entry</th><th>Exit</th><th>Entry price</th><th>Exit price</th><th>P&amp;L %</th><th>Bars</th><th class="l">Exit reason</th></tr></thead><tbody>${r.trades
         .slice()
@@ -966,7 +773,7 @@ export function initPanels(app) {
         .slice(0, 300)
         .map(
           (t) =>
-            `<tr data-t="${t.entryTime}"><td>${t.side}</td><td>${new Date(t.entryTime * 1000).toLocaleString()}</td><td>${new Date(t.exitTime * 1000).toLocaleString()}</td><td>${fmtPrice(t.entryPrice)}</td><td>${fmtPrice(t.exitPrice)}</td><td class="${t.pnl >= 0 ? "up" : "down"}">${t.pnlPct.toFixed(2)}%</td><td>${t.bars}</td><td class="l">${esc(t.exitReason)}</td></tr>`,
+            `<tr data-t="${t.entryTime}"><td>${t.side}</td><td>${fmtDate(t.entryTime * 1000, parseTf(r.tf).seconds < 86400)}</td><td>${fmtDate(t.exitTime * 1000, parseTf(r.tf).seconds < 86400)}</td><td>${fmtPrice(t.entryPrice)}</td><td>${fmtPrice(t.exitPrice)}</td><td class="${t.pnl >= 0 ? "up" : "down"}">${fmtPct(t.pnlPct)}</td><td>${t.bars}</td><td class="l">${esc(t.exitReason)}</td></tr>`,
         )
         .join("")}</tbody></table>`;
     $("#tCsv").onclick = () =>
@@ -1017,372 +824,6 @@ export function initPanels(app) {
     equityChart.timeScale().fitContent();
     mountQuantChecks($("#tQuant"), r);
   }
-
-  // ======================= SCREENER =======================
-  const sc = {
-    universe: "crypto",
-    rows: [],
-    sort: "volume",
-    dir: -1,
-    filters: {},
-    scan: null,
-    rule: {
-      left: { kind: "ind", id: "rsi", params: { length: 14 }, output: "value" },
-      op: "<",
-      right: { kind: "value", v: 30 },
-    },
-    tf: "1D",
-  };
-  async function loadScreener() {
-    $("#scTable").innerHTML = '<div class="pad hint-text">Loading…</div>';
-    try {
-      sc.rows = await api.screener(sc.universe);
-      sc.scan = null;
-    } catch (e) {
-      sc.rows = [];
-      app.toast(e.message, "err");
-    }
-    drawScreener();
-  }
-  function filtered() {
-    const f = sc.filters;
-    const term = (f.q || "").toLowerCase();
-    return sc.rows
-      .filter(
-        (r) =>
-          (!term || `${r.ticker} ${r.name}`.toLowerCase().includes(term)) &&
-          (f.minPrice == null || r.price >= f.minPrice) &&
-          (f.maxPrice == null || r.price <= f.maxPrice) &&
-          (f.minChg == null || r.changePct >= f.minChg) &&
-          (f.maxChg == null || r.changePct <= f.maxChg) &&
-          (f.minVol == null || r.volume >= f.minVol) &&
-          (f.minCap == null || (r.marketCap || 0) >= f.minCap) &&
-          (!f.sector || r.sector === f.sector) &&
-          (!sc.scan || sc.scan[r.symbol]?.pass),
-      )
-      .sort(
-        (a, b) =>
-          sc.dir *
-          (typeof a[sc.sort] === "string"
-            ? a[sc.sort].localeCompare(b[sc.sort])
-            : (a[sc.sort] || 0) - (b[sc.sort] || 0)),
-      );
-  }
-  function renderScreener() {
-    const sectors = [
-      ...new Set(sc.rows.map((r) => r.sector).filter(Boolean)),
-    ].sort();
-    const n = (k, label, w = 80) =>
-      `<label class="field">${label}<input data-f="${k}" type="number" step="any" style="width:${w}px" value="${sc.filters[k] ?? ""}"></label>`;
-    bottom.innerHTML = `<div class="pad"><div class="row-flex">
-      <label class="field">Market<select id="scU"><option value="crypto">Crypto (USDT pairs)</option><option value="us">US stocks</option><option value="etf">US ETFs</option><option value="india">India (100 largest; every share is in Scanner)</option></select></label>
-      <label class="field">Search<input data-f="q" value="${esc(sc.filters.q || "")}" style="width:120px"></label>
-      ${n("minPrice", "Price from")}${n("maxPrice", "Price to")}${n("minChg", "Change % from", 70)}${n("maxChg", "Change % to", 70)}${n("minVol", "Min volume", 100)}${["us", "etf"].includes(sc.universe) ? n("minCap", "Min market cap", 110) : ""}
-      ${sectors.length > 1 ? `<label class="field">Sector<select data-f="sector"><option value="">All</option>${sectors.map((s) => `<option ${s === sc.filters.sector ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>` : ""}
-      <button class="btn" id="scRefresh" style="align-self:end">Refresh</button></div>
-      <div class="row-flex" style="margin-top:8px"><span class="hint-text">Technical filter:</span><div class="rules" id="scRule" style="margin:0">${ruleHtml(sc.rule)}</div><label class="field">On<select id="scTf">${["1h", "4h", "1D", "1W"].map((t) => `<option ${t === sc.tf ? "selected" : ""}>${t}</option>`).join("")}</select></label><button class="btn primary" id="scScan" style="align-self:end">Scan top 100</button>${sc.scan ? '<button class="btn" id="scClear" style="align-self:end">Clear scan</button>' : ""}</div></div>
-      <div id="scTable"></div>`;
-    $("#scU").value = sc.universe;
-    $("#scU").onchange = (e) => {
-      sc.universe = e.target.value;
-      sc.filters = {};
-      renderScreener();
-      loadScreener();
-    };
-    bottom.querySelectorAll("[data-f]").forEach((el) => {
-      el.oninput = () => {
-        const v = el.value.trim();
-        sc.filters[el.dataset.f] =
-          v === "" ? null : el.type === "number" ? Number(v) : v;
-        drawScreener();
-      };
-    });
-    bindRules($("#scRule"));
-    $("#scRule .x")?.remove();
-    $("#scRefresh").onclick = loadScreener;
-    $("#scClear") &&
-      ($("#scClear").onclick = () => {
-        sc.scan = null;
-        renderScreener();
-      });
-    $("#scScan").onclick = async () => {
-      const [rule] = readRules($("#scRule"));
-      sc.rule = rule;
-      sc.tf = $("#scTf").value;
-      const c = compileRules({ rules: [rule] });
-      const prev = sc.scan;
-      sc.scan = null;
-      const targets = filtered()
-        .sort((a, b) => b.volume - a.volume)
-        .slice(0, 100)
-        .map((r) => r.symbol);
-      sc.scan = prev;
-      $("#scScan").textContent = `Scanning ${targets.length}…`;
-      try {
-        const res = await api.scan({
-          symbols: targets,
-          tf: sc.tf,
-          indicators: c.indicators,
-          rules: c.rules,
-        });
-        sc.scan = Object.fromEntries(res.map((x) => [x.symbol, x]));
-        const hits = res.filter((x) => x.pass).length;
-        app.toast(`${hits} of ${targets.length} match.`);
-      } catch (e) {
-        app.toast(e.message, "err");
-      }
-      renderScreener();
-    };
-    if (!sc.rows.length) loadScreener();
-    else drawScreener();
-  }
-  function drawScreener() {
-    const box = $("#scTable");
-    if (!box) return;
-    const rows = filtered();
-    const cols = [
-      ["ticker", "Symbol"],
-      ["name", "Name"],
-      ["price", "Price"],
-      ["changePct", "Change %"],
-      ["volume", sc.universe === "crypto" ? "Volume (USDT)" : "Volume"],
-      ...(["us", "etf"].includes(sc.universe) ? [["marketCap", "Market cap"]] : []),
-      ...(sc.universe !== "crypto" ? [["sector", "Sector"]] : []),
-    ];
-    box.innerHTML = `<table class="t"><thead><tr>${cols.map(([k, l]) => `<th data-k="${k}" class="${k === "name" || k === "sector" ? "l" : ""}">${l}${sc.sort === k ? (sc.dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr></thead><tbody>${rows
-      .slice(0, 500)
-      .map(
-        (r) =>
-          `<tr data-s="${esc(r.symbol)}"><td><b>${esc(r.ticker)}</b></td><td class="l muted">${esc((r.name || "").slice(0, 40))}</td><td>${fmtPrice(r.price)}</td><td class="${r.changePct >= 0 ? "up" : "down"}">${fmtPct(r.changePct)}</td><td>${fmtNum(r.volume, 0)}</td>${["us", "etf"].includes(sc.universe) ? `<td>${fmtNum(r.marketCap, 0)}</td>` : ""}${sc.universe !== "crypto" ? `<td class="l muted">${esc(r.sector)}</td>` : ""}</tr>`,
-      )
-      .join(
-        "",
-      )}</tbody></table><div class="pad hint-text">${rows.length} match${rows.length === 1 ? "" : "es"}${rows.length > 500 ? " (showing 500)" : ""}. Click a row to open its chart.${["us", "etf"].includes(sc.universe) ? " Live prices for the 200 largest companies; the rest show the last close." : sc.universe === "india" ? " Prices from Yahoo, in rupees. Volume is shares traded today." : ""}</div>`;
-    box.querySelector("thead").onclick = (e) => {
-      const k = e.target.closest("th")?.dataset.k;
-      if (!k) return;
-      sc.dir = sc.sort === k ? -sc.dir : -1;
-      sc.sort = k;
-      drawScreener();
-    };
-    box.querySelector("tbody").onclick = (e) => {
-      const s = e.target.closest("tr")?.dataset.s;
-      if (s) app.setSymbol(s);
-    };
-  }
-
-  // ======================= HEATMAP =======================
-  const hm = { universe: "us", size: "marketCap" };
-  async function renderHeatmap() {
-    bottom.innerHTML = `<div class="pad row-flex"><label class="field">Market<select id="hmU"><option value="us">US stocks (200 largest)</option><option value="crypto">Crypto (100 most traded)</option></select></label><label class="field">Size by<select id="hmS"><option value="marketCap">Market cap</option><option value="volume">Volume</option></select></label><span class="hint-text" style="align-self:end">Colour = today's change. Click a tile to open its chart.</span></div><div class="heatmap-wrap" style="height:calc(100% - 64px)"><canvas id="hmC"></canvas></div>`;
-    $("#hmU").value = hm.universe;
-    $("#hmS").value = hm.size;
-    $("#hmU").onchange = (e) => {
-      hm.universe = e.target.value;
-      renderHeatmap();
-    };
-    $("#hmS").onchange = (e) => {
-      hm.size = e.target.value;
-      drawHeatmap();
-    };
-    try {
-      const rows = await api.screener(hm.universe);
-      hm.rows =
-        hm.universe === "us"
-          ? rows
-              .filter((r) => r.marketCap > 0)
-              .sort((a, b) => b.marketCap - a.marketCap)
-              .slice(0, 200)
-          : rows.sort((a, b) => b.volume - a.volume).slice(0, 100);
-      drawHeatmap();
-    } catch (e) {
-      app.toast(e.message, "err");
-    }
-  }
-  function squarify(items, x, y, w, h) {
-    const out = [];
-    let rest = items.filter((i) => i.value > 0);
-    const total = rest.reduce((a, i) => a + i.value, 0);
-    if (!total) return out;
-    const scale = (w * h) / total;
-    let rx = x,
-      ry = y,
-      rw = w,
-      rh = h;
-    while (rest.length) {
-      const short = Math.min(rw, rh);
-      const row = [];
-      let best = Infinity;
-      for (const it of rest) {
-        const test = [...row, it];
-        const s = test.reduce((a, i) => a + i.value * scale, 0);
-        const max = Math.max(...test.map((i) => i.value * scale)),
-          min = Math.min(...test.map((i) => i.value * scale));
-        const worst = Math.max(
-          (short * short * max) / (s * s),
-          (s * s) / (short * short * min),
-        );
-        if (worst > best) break;
-        best = worst;
-        row.push(it);
-      }
-      const area = row.reduce((a, i) => a + i.value * scale, 0);
-      const thick = area / short;
-      let off = 0;
-      for (const it of row) {
-        const len = (it.value * scale) / thick;
-        if (rw >= rh) out.push({ ...it, x: rx, y: ry + off, w: thick, h: len });
-        else out.push({ ...it, x: rx + off, y: ry, w: len, h: thick });
-        off += len;
-      }
-      if (rw >= rh) {
-        rx += thick;
-        rw -= thick;
-      } else {
-        ry += thick;
-        rh -= thick;
-      }
-      rest = rest.slice(row.length);
-    }
-    return out;
-  }
-  function drawHeatmap() {
-    const c = $("#hmC");
-    if (!c || !hm.rows) return;
-    const dpr = window.devicePixelRatio || 1,
-      W = c.clientWidth,
-      H = c.clientHeight;
-    c.width = W * dpr;
-    c.height = H * dpr;
-    const ctx = c.getContext("2d");
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, W, H);
-    const cap = hm.universe === "us" ? 3 : 8;
-    const color = (ch) => {
-      const t = Math.max(-1, Math.min(1, ch / cap));
-      const base = [66, 69, 80],
-        up = [8, 153, 129],
-        dn = [242, 54, 69];
-      const tgt = t >= 0 ? up : dn,
-        k = Math.abs(t);
-      return `rgb(${base.map((b, i) => Math.round(b + (tgt[i] - b) * k)).join(",")})`;
-    };
-    const val = (r) =>
-      Math.max(
-        1,
-        hm.size === "volume"
-          ? r.volume * (hm.universe === "us" ? r.price : 1)
-          : r.marketCap || r.volume,
-      );
-    let tiles = [];
-    if (hm.universe === "us") {
-      const bySector = {};
-      for (const r of hm.rows) (bySector[r.sector || "Other"] ||= []).push(r);
-      const groups = Object.entries(bySector)
-        .map(([name, rs]) => ({
-          name,
-          value: rs.reduce((a, r) => a + val(r), 0),
-          rs,
-        }))
-        .sort((a, b) => b.value - a.value);
-      for (const g of squarify(groups, 0, 0, W, H)) {
-        const inner = squarify(
-          g.rs
-            .map((r) => ({ ...r, value: val(r) }))
-            .sort((a, b) => b.value - a.value),
-          g.x + 1,
-          g.y + 14,
-          g.w - 2,
-          g.h - 15,
-        );
-        tiles.push(...inner);
-        ctx.fillStyle = css("--panel");
-        ctx.fillRect(g.x, g.y, g.w, g.h);
-        ctx.fillStyle = css("--muted");
-        ctx.font = "600 10px -apple-system, Segoe UI, sans-serif";
-        ctx.textBaseline = "top";
-        if (g.w > 50)
-          ctx.fillText(
-            g.name.toUpperCase().slice(0, Math.floor(g.w / 7)),
-            g.x + 4,
-            g.y + 2,
-          );
-      }
-    } else
-      tiles = squarify(
-        hm.rows
-          .map((r) => ({ ...r, value: val(r) }))
-          .sort((a, b) => b.value - a.value),
-        0,
-        0,
-        W,
-        H,
-      );
-    for (const t of tiles) {
-      ctx.fillStyle = color(t.changePct);
-      ctx.fillRect(t.x + 0.5, t.y + 0.5, t.w - 1, t.h - 1);
-      if (t.w > 34 && t.h > 22) {
-        const fs = Math.max(10, Math.min(22, Math.sqrt(t.w * t.h) / 5));
-        ctx.fillStyle = "#fff";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.font = `600 ${fs}px -apple-system, Segoe UI, sans-serif`;
-        ctx.fillText(
-          t.ticker.replace(/USDT$/, ""),
-          t.x + t.w / 2,
-          t.y + t.h / 2 - (t.h > 40 ? fs * 0.45 : 0),
-        );
-        if (t.h > 40) {
-          ctx.font = `${fs * 0.75}px -apple-system, Segoe UI, sans-serif`;
-          ctx.fillText(
-            fmtPct(t.changePct),
-            t.x + t.w / 2,
-            t.y + t.h / 2 + fs * 0.6,
-          );
-        }
-        ctx.textAlign = "left";
-      }
-    }
-    hm.tiles = tiles;
-    let tip = document.querySelector(".tip");
-    c.onmousemove = (e) => {
-      const r = c.getBoundingClientRect(),
-        x = e.clientX - r.left,
-        y = e.clientY - r.top;
-      const t = tiles.find(
-        (q) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h,
-      );
-      if (!t) {
-        tip?.remove();
-        tip = null;
-        return;
-      }
-      if (!tip) {
-        tip = document.createElement("div");
-        tip.className = "tip";
-        document.body.appendChild(tip);
-      }
-      tip.innerHTML = `<b>${esc(t.ticker)}</b> ${esc(t.name || "")}<br>${fmtPrice(t.price)} <span class="${t.changePct >= 0 ? "up" : "down"}">${fmtPct(t.changePct)}</span>${t.marketCap ? `<br>Market cap ${fmtNum(t.marketCap)}` : ""}`;
-      tip.style.left = `${e.clientX + 14}px`;
-      tip.style.top = `${e.clientY + 14}px`;
-    };
-    c.onmouseleave = () => {
-      tip?.remove();
-      tip = null;
-    };
-    c.onclick = (e) => {
-      const r = c.getBoundingClientRect(),
-        x = e.clientX - r.left,
-        y = e.clientY - r.top;
-      const t = tiles.find(
-        (q) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h,
-      );
-      if (t) app.setSymbol(t.symbol);
-    };
-  }
-  window.addEventListener("resize", () => {
-    if (bottomTab === "heatmap") drawHeatmap();
-  });
 
   // ======================= INDICATOR EDITOR =======================
   let draft = null; // what is in the editor, kept while another tab or the other colour theme is on

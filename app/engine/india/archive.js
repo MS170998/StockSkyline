@@ -153,6 +153,9 @@ export function pruneReference(day) {
   for (const f of files.list(`${DIR}/ref`)) if (/-(\d{4}-\d\d-\d\d)\.json\.gz$/.exec(f)?.[1] < day) files.remove(`${DIR}/ref/${f}`);
 }
 
+/** The daily company reports kept on this computer, oldest first. */
+export const savedReports = () => files.list(`${DIR}/ref`).filter((f) => /^report-/.test(f)).map((f) => files.readJson(`${DIR}/ref/${f}`));
+
 // ---------- reference files: kept for `days`, and the old copy is used if a refresh fails ----------
 export async function reference(name, maxAgeDays, make) {
   const file = `${DIR}/ref/${name}.json.gz`, old = files.readJson(file);
@@ -182,6 +185,7 @@ export const PATHS = {
   members: (name) => `/content/indices/ind_${name}list.csv`,
   total: "/content/indices/ind_niftytotalmarket_list.csv",
   week52: (day) => `/content/CM_52_wk_High_low_${ddmmyyyy(day)}.csv`,
+  pe: (day) => `/content/equities/peDetail/PE_${ddmmyy(day)}.csv`,
   report: (day) => `/archives/equities/bhavcopy/pr/PR${ddmmyy(day)}.zip`,
   cash: (day) => `/content/cm/BhavCopy_NSE_CM_0_0_0_${yyyymmdd(day)}_F_0000.csv.zip`,
   bseDerivatives: (day) => `/download/Bhavcopy/Derivative/BhavCopy_BSE_FO_0_0_0_${yyyymmdd(day)}_F_0000.CSV`,

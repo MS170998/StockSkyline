@@ -10,6 +10,7 @@
 //   maxBarsInTrade: 0,       // time exit: close after this many bars if nothing else has (0 = off)
 //   stopLossPct: 0, takeProfitPct: 0, trailingStopPct: 0,
 //   initialCapital: 10000, positionPct: 100, feePct: 0.1, slippagePct: 0.05,
+//   charges: '',             // 'delivery', 'intraday' or 'futures': Indian taxes and fees in place of feePct
 //   spreadPct: 0,            // bid to ask: buys fill at the ask, sells at the bid, stops trigger on that side
 //   intrabar: 'worst',       // how stops and targets fill inside a bar, see FILLS below
 // }
@@ -19,6 +20,7 @@
 // the NEXT bar's open, so the test never trades on information it could not have had.
 
 import { compute, source, BY_ID } from "./indicators.js";
+import { charges, PRODUCTS } from "./charges.js";
 
 const PRICE_FIELDS = [
   "open",
@@ -172,6 +174,7 @@ export function backtest(bars, strategy, { subBars = null } = {}) {
     feePct: 0.1,
     slippagePct: 0.05,
     spreadPct: 0,
+    charges: "",
     intrabar: "worst",
     stopLossPct: 0,
     takeProfitPct: 0,
@@ -190,7 +193,9 @@ export function backtest(bars, strategy, { subBars = null } = {}) {
     xL = exits(s.exitLong.map(cond));
   const eS = allOf(s.entryShort.map(cond)),
     xS = exits(s.exitShort.map(cond));
-  const fee = s.feePct / 100,
+  // Indian charges depend on both the buy and the sell, so they are worked out when a trade closes.
+  const indian = Object.hasOwn(PRODUCTS, s.charges) && s.charges;
+  const fee = indian ? 0 : s.feePct / 100,
     slip = s.slippagePct / 100,
     half = s.spreadPct / 200;
   // Sub-bars inside each bar, for the magnifier: subAt[i] = [from, to) into subBars.
@@ -241,7 +246,8 @@ export function backtest(bars, strategy, { subBars = null } = {}) {
     const fill = price * (1 - pos.side * slip);
     const proceeds =
       pos.side === 1 ? pos.qty * fill : pos.qty * (2 * pos.entry - fill);
-    const net = proceeds * (1 - fee);
+    const paid = indian ? charges(indian, pos.side === 1 ? pos.entry : fill, pos.side === 1 ? fill : pos.entry, pos.qty).total : pos.qty * (pos.entry + fill) * fee;
+    const net = proceeds * (1 - fee) - (indian ? paid : 0);
     const cost = pos.qty * pos.entry * (1 + fee);
     cash += net;
     trades.push({
@@ -252,6 +258,7 @@ export function backtest(bars, strategy, { subBars = null } = {}) {
       exitPrice: fill,
       qty: pos.qty,
       pnl: net - cost,
+      charges: paid,
       pnlPct: ((net - cost) / cost) * 100,
       bars: i - pos.entryIndex,
       entryReason: pos.reason,
@@ -358,6 +365,28 @@ export function backtest(bars, strategy, { subBars = null } = {}) {
   return { trades, equity, stats: st };
 }
 
+/** The longest run of winning trades and of losing ones. */
+export function streaks(trades) {
+  let win = 0, loss = 0, run = 0;
+  for (const t of trades) { const up = t.pnl > 0; run = up ? Math.max(1, run + 1) : Math.min(-1, run - 1); win = Math.max(win, run); loss = Math.max(loss, -run); }
+  return { win, loss };
+}
+/** Gain or loss in percent for each month: [{ year, months: [12 numbers or null], total }]. */
+export function monthly(equity) {
+  const ends = new Map();
+  for (const e of equity) ends.set(new Date(e.time * 1000).toISOString().slice(0, 7), e.value);
+  const years = new Map();
+  let before = equity[0]?.value, opened = before, year = null;
+  for (const [key, value] of ends) {
+    const [y, m] = key.split("-").map(Number);
+    if (y !== year) { year = y; opened = before; years.set(y, { year: y, months: Array(12).fill(null), total: null }); }
+    years.get(y).months[m - 1] = (value / before - 1) * 100;
+    years.get(y).total = (value / opened - 1) * 100;
+    before = value;
+  }
+  return [...years.values()];
+}
+
 export function stats(bars, trades, equity, s) {
   const start = s.initialCapital,
     end = equity.at(-1)?.value ?? start;
@@ -418,7 +447,10 @@ export function stats(bars, trades, equity, s) {
     sharpe: sd > 0 ? round((mean / sd) * Math.sqrt(ppy)) : null,
     sortino: downside > 0 ? round((mean / downside) * Math.sqrt(ppy)) : null,
     exposurePct: bars.length ? round((inMarket / bars.length) * 100) : null,
-    feesAndSlippage: `${s.feePct}% fee + ${s.slippagePct}% slippage per side${s.spreadPct ? ` + ${s.spreadPct}% spread` : ""}`,
+    longestWins: streaks(trades).win,
+    longestLosses: streaks(trades).loss,
+    chargesPaid: round(trades.reduce((a, t) => a + (t.charges || 0), 0)),
+    feesAndSlippage: `${s.charges && PRODUCTS[s.charges] ? `Indian charges, ${PRODUCTS[s.charges].name.split(" (")[0].toLowerCase()}` : `${s.feePct}% fee`} + ${s.slippagePct}% slippage per side${s.spreadPct ? ` + ${s.spreadPct}% spread` : ""}`,
   };
 }
 

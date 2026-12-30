@@ -1,12 +1,13 @@
-// The gold "Bonus: quant checks" box under a strategy tester result.
+// The "quant checks" box under a strategy tester result.
 import { esc, fmtPct } from "./api.js";
+import { shade } from "./viz.js";
 import { quantChecks } from "../lib/quant.js";
 
 export function mountQuantChecks(el, result) {
-  el.innerHTML = `<div class="gold-box">
-    <div class="gold-head"><span class="gold-badge">Bonus</span><b>Quant checks</b></div>
+  el.innerHTML = `<div class="box">
+    <h4 style="margin-top:0">Quant checks</h4>
     <p class="hint-text">The checks quant desks run before they trust a backtest: walk-forward, overfitting (PBO), deflated Sharpe, cost stress, nearby settings, and a Monte Carlo of these trades. It re-runs this strategy about 25 times with nearby settings, here on your computer.</p>
-    <div class="row-flex"><button class="btn gold" data-run>Run quant checks</button></div>
+    <div class="row-flex"><button class="btn" data-run>Run quant checks</button></div>
     <div data-out></div>
   </div>`;
   el.querySelector("[data-run]").onclick = (e) => {
@@ -37,7 +38,7 @@ function render(q) {
         ? "It failed every check. The backtest result is most likely luck or tuned to the past."
         : "Some checks failed. Part of this result may be luck or tuned to the past.";
   let html = `<div class="quant-verdict ${cls}">Passed ${q.passed} of ${total} checks</div><p>${verdict}</p>`;
-  html += `<table class="t"><tbody>${q.gates.map((g) => `<tr><td class="l"><b>${esc(g.label)}</b></td><td class="l muted">${esc(g.value)}</td><td class="${g.pass ? "up" : "down"}">${g.pass ? "Pass" : "Fail"}</td></tr>`).join("")}</tbody></table>`;
+  html += `<table class="t"><tbody>${q.gates.map((g) => `<tr><td class="l" style="white-space:nowrap"><b>${esc(g.label)}</b></td><td class="l muted">${esc(g.value)}</td><td class="${g.pass ? "up" : "down"}">${g.pass ? "Pass" : "Fail"}</td></tr>`).join("")}</tbody></table>`;
 
   if (q.walkForward) {
     const wf = q.walkForward;
@@ -56,20 +57,15 @@ function render(q) {
     const [a, b] = q.tunables;
     const cell = (v) =>
       q.variants.find((x) => x.values[0] === v[0] && x.values[1] === v[1]);
-    html += `<h4>Nearby settings</h4><p class="hint-text">Net return for each pair of settings. A real edge is a broad patch of green, not one lucky square. Outlined: yours.</p>
-      <table class="t heat"><thead><tr><th class="l">${esc(a.label)} \\ ${esc(b.label)}</th>${b.values.map((v) => `<th>${v}</th>`).join("")}</tr></thead><tbody>${a.values
+    html += `<h4>Nearby settings</h4><p class="hint-text">Net return for each pair of settings. A real edge is a broad patch of gains, not one lucky square. Outlined: yours.</p>
+      <table class="t heat months"><thead><tr><th class="l">${esc(a.label)} \\ ${esc(b.label)}</th>${b.values.map((v) => `<th>${v}</th>`).join("")}</tr></thead><tbody>${a.values
         .map(
           (va) =>
             `<tr><td class="l"><b>${va}</b></td>${b.values
               .map((vb) => {
                 const v = cell([va, vb]);
-                const n = v?.netPct ?? 0,
-                  k = Math.min(1, Math.abs(n) / 100);
-                const bg =
-                  n >= 0
-                    ? `rgba(8,153,129,${0.12 + 0.55 * k})`
-                    : `rgba(242,54,69,${0.12 + 0.55 * k})`;
-                return `<td style="background:${bg}" class="${v?.isBase ? "base" : ""}">${fmtPct(n)}</td>`;
+                const n = v?.netPct ?? 0;
+                return `<td style="background:${shade(n, 100)}" class="${v?.isBase ? "base" : ""}">${fmtPct(n)}</td>`;
               })
               .join("")}</tr>`,
         )

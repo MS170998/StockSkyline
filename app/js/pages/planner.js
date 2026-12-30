@@ -19,6 +19,7 @@ export function planner(el, app, arg) {
     const [a, b, c] = await Promise.allSettled([api.quotes([s]), indian() ? api.indiaStock(s) : null, api.isIndex(s)]);
     if (mine !== turn || dead) return;
     quote = a.value?.[s]; info = b.value || null; index = !!c.value;
+    if (!index && S.sym !== s) { S.sym = s; app.persist(); }
     if (!info?.row?.atr) try { const b = (await api.candles(sym, "1D", 30)).candles, tr = b.slice(1).map((x, i) => Math.max(x.high, b[i].close) - Math.min(x.low, b[i].close)).slice(-14); info = { ...info, row: { ...info?.row, atr: (tr.reduce((p, v) => p + v, 0) / tr.length / b.at(-1).close) * 100 } }; } catch { /* no suggestion */ }
     if (mine !== turn || dead) return;
     loading = false; entry = tick(quote?.price ?? 0); suggest(); derivative() ? lotSize() : draw();
@@ -85,6 +86,10 @@ export function planner(el, app, arg) {
     };
   }
   el.innerHTML = '<div class="pg"><div class="empty"><b>Getting the price…</b></div></div>';
-  pick(sym);
+  // An index has no shares to buy. Opened from one, the page starts with the last share planned, or the first in your list.
+  (async () => {
+    if (!arg?.s && !derivative()) for (const s of [sym, S.sym, ...(app.state.watchlists[app.state.activeWatchlist] || []), "NSE:RELIANCE"]) if (s && !(await api.isIndex(s).catch(() => false))) { sym = s; break; }
+    if (!dead) pick(sym);
+  })();
   return () => { dead = true; };
 }

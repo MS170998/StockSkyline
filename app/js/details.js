@@ -1,11 +1,16 @@
 // The Details tab: everything about the symbol on the chart, in one column.
 import { api, esc, fmtPrice, fmtNum, ticker, exchange } from "./api.js";
 import { inr, rupees, short } from "../lib/india.js";
-import { pct, chg, tone, bindTips } from "./viz.js";
+import { pct, chg, tone, meter, bindTips } from "./viz.js";
+import { compare } from "./pages/compare.js";
+import { newUid } from "./chart.js";
+import { PATTERNS, findPatterns, columns } from "../lib/chart-patterns.js";
+import { SCORES, inWords } from "../lib/scores.js";
 import * as live from "./live.js";
 
 const MEMBER = { nifty50: "Nifty 50", niftybank: "Nifty Bank", niftynext50: "Nifty Next 50", nifty100: "Nifty 100", nifty200: "Nifty 200", nifty500: "Nifty 500", niftymidcap150: "Midcap 150", niftysmallcap250: "Smallcap 250" };
-export const SIGNAL = { breakout: "20-day breakout", breakdown: "20-day breakdown", "cross-up": "20-day average crossed above 50-day", "cross-down": "20-day average crossed below 50-day", volume: "Volume shock", delivery: "Quiet buying", squeeze: "Tight range", inside: "Inside day", "bull-engulf": "Bullish engulfing", "bear-engulf": "Bearish engulfing", "gap-up": "Gapped up", "gap-down": "Gapped down", oversold: "Oversold", overbought: "Overbought", high52: "52-week high", low52: "52-week low", "upper-band": "Upper price band", "lower-band": "Lower price band", "new-listing": "New listing" };
+export const SIGNAL = { breakout: "20-day breakout", breakdown: "20-day breakdown", "cross-up": "20-day average crossed above 50-day", "cross-down": "20-day average crossed below 50-day", volume: "Volume shock", delivery: "Quiet buying", squeeze: "Tight range", inside: "Inside day", "bull-engulf": "Bullish engulfing", "bear-engulf": "Bearish engulfing", "gap-up": "Gapped up", "gap-down": "Gapped down", oversold: "Oversold", overbought: "Overbought", high52: "52-week high", low52: "52-week low", "upper-band": "Upper price band", "lower-band": "Lower price band", "new-listing": "New listing", ...Object.fromEntries(Object.entries(PATTERNS).map(([k, [name]]) => [k, name])) };
+export const BUILD = { "Long build-up": "Price up, more open bets: new buyers", "Short build-up": "Price down, more open bets: new sellers", "Short covering": "Price up, fewer bets: sellers leaving", "Long unwinding": "Price down, fewer bets: buyers leaving" };
 export const day = (d) => (d ? new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" }) : "");
 const dt = (rows) => `<dl class="kv">${rows.filter(([, v]) => v != null && v !== "–" && v !== "").map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
 const range = (label, lo, hi, now, f) => (lo > 0 && hi > lo && now > 0 ? `<div class="range"><div class="ends"><span>${label}</span></div><div class="ln"><i style="left:${Math.max(0, Math.min(100, ((now - lo) / (hi - lo)) * 100))}%"></i></div><div class="ends"><span>${f(lo)}</span><span>${f(hi)}</span></div></div>` : "");
@@ -14,6 +19,14 @@ function depthHtml(d) {
   if (!d?.b?.length) return "";
   const max = Math.max(1, ...d.b.map((x) => x[1]), ...d.a.map((x) => x[1])), row = (x, side) => `<div><i style="${side === "b" ? "right" : "left"}:0;width:${(x[1] / max) * 100}%;background:var(--${side === "b" ? "up" : "down"})"></i>${side === "b" ? `<span>${short(x[1])}</span><span>${fmtPrice(x[0])}</span>` : `<span>${fmtPrice(x[0])}</span><span>${short(x[1])}</span>`}</div>`;
   return `<section><h4>Buyers and sellers waiting</h4><div class="depth">${d.b.map((b, i) => row(b, "b") + row(d.a[i] || [0, 0], "a")).join("")}</div></section>`;
+}
+
+// Shapes in the bars on the chart, whatever share and timeframe it shows.
+const shapesOn = (pane) => { const bars = (pane?.bars || []).slice(-250); return findPatterns(columns(bars)).map((p) => ({ ...p, lines: p.lines.map((l) => l.map((x) => ({ time: bars[x.i].time, price: x.p }))) })); };
+function drawShape(app, shape) {
+  const pane = app.active, items = [...pane.drawings.items, ...shape.lines.map((points) => ({ id: newUid(), type: "trend", points }))];
+  pane.drawings.setItems(items);
+  app.saveDrawings(pane.cfg.symbol, items);
 }
 
 let shown = null;
@@ -30,28 +43,32 @@ export async function renderDetails(el, app) {
   const g = b.value?.[sym] || {}, r = s?.row || {};
   const px = q.p ?? g.price ?? r.p, ch = q.c ?? g.changePct ?? r.chg, hi = q.h ?? g.high ?? r.h, lo = q.l ?? g.low ?? r.l;
   const index = s?.kind === "index";
+  const said = inWords(r, s?.name || ""), shapes = shapesOn(app.active), peers = (s?.peers || []).slice(0, 3).map((p) => p.s);
   const max = Math.max(1, ...(s?.delivery || []).map((d) => d.dp || 0));
   el.dataset.det = sym;
   el.innerHTML = `<div class="det">
     <h3>${esc(s?.name || g.name || ticker(sym))}</h3><div class="muted">${esc(ticker(sym))} · ${esc(exchange(sym))}${s?.sector ? ` · ${esc(s.sector)}` : ""}${s?.twin ? ` · <button class="linkish" data-s="${esc(s.twin)}">See on ${s.twin.slice(0, 3)}</button>` : ""}</div>
     <div class="big" id="dPx">${f(px)}</div><div id="dCh">${chg(ch)}${s?.day && !q.p ? ` <span class="muted">at the close on ${day(s.day)}</span>` : ""}</div>
     ${(r.sig || []).length ? `<div class="chips" style="margin-top:10px">${r.sig.map((x) => `<span class="tag">${esc(SIGNAL[x] || x)}</span>`).join("")}</div>` : ""}
+    ${said.length ? `<section><h4>In short</h4><p class="said">${said.map(esc).join(" ")}</p></section>` : ""}
     <section>${range("Today's range", lo, hi, px, f)}${range("52-week range", r.lo, r.hi, px, f)}</section>
     ${r.r5 != null ? `<section><h4>Return</h4><div class="perf">${[["1 week", r.r5], ["1 month", r.r21], ["3 months", r.r63], ["6 months", r.r126]].map(([k, v]) => `<div><small>${k}</small>${chg(v, 1)}</div>`).join("")}</div></section>` : ""}
+    ${SCORES.some(([k]) => r[k] != null) && !index ? `<section><h4>Scores against every NSE share</h4><dl class="scores">${SCORES.map(([k, name, tip]) => `<dt data-tip="${esc(tip)}">${name}</dt><dd>${meter(r[k])}</dd>`).join("")}</dl><p class="note">1 is the lowest and 99 the highest. They rank published figures. They don't say what to buy.</p></section>` : ""}
+    ${shapes.length ? `<section><h4>Shapes on this chart</h4>${shapes.map((p, i) => `<div style="margin-bottom:8px"><b>${esc(p.name)}</b> <button class="linkish" data-shape="${i}">Draw it</button><div class="muted">${esc(p.about)}. Its edge is at ${f(p.level)}.</div></div>`).join("")}</section>` : ""}
     <div id="dDepth">${depthHtml(q.d)}</div>
     <section><h4>Key numbers</h4>${index ? dt([["Price ÷ earnings", r.pe], ["Price ÷ book", r.pb], ["Dividend yield", r.dy != null ? `${r.dy}%` : null], ["Open", f(r.o)]]) : dt([
-      ["Market value", r.cap ? rupees(r.cap) : null], ["Volume", short(q.v ?? g.volume ?? r.v)], ["Volume vs normal", r.vr != null ? `${r.vr.toFixed(1)}×` : null], ["Traded today", r.to ? rupees(r.to) : null],
+      ["Market value", r.cap ? rupees(r.cap) : null], ["P/E, last 4 quarters", r.pe?.toFixed(1)], ["Return on equity", r.roe != null ? `${r.roe.toFixed(1)}%` : null], ["Debt ÷ equity", r.debt?.toFixed(2)], ["Volume", short(q.v ?? g.volume ?? r.v)], ["Volume vs normal", r.vr != null ? `${r.vr.toFixed(1)}×` : null], ["Traded today", r.to ? rupees(r.to) : null],
       ["Shares delivered", r.dp != null ? `${r.dp.toFixed(0)}% <span class="muted">(usual ${r.dpa?.toFixed(0) ?? "–"}%)</span>` : null], ["Average price today", r.vw ? f(r.vw) : null], ["RSI, 14 days", r.rsi?.toFixed(0)], ["Usual daily move", r.atr != null ? `${r.atr.toFixed(1)}%` : null],
-      ["Moves with Nifty (beta)", r.beta?.toFixed(2)], ["Strength rank", r.rs != null ? `${r.rs} of 99` : null], ["From 50-day average", r.s50 != null ? pct(r.s50, 1) : null], ["Futures traders", r.bu ? `${esc(r.bu)} <span class="muted">(${pct(r.oic, 1)})</span>` : null], ["BSE code", s?.code], ["ISIN", s?.isin]])}</section>
+      ["Moves with Nifty, 6 months", r.beta != null ? `${r.beta.toFixed(2)}×` : null], ["From 50-day average", r.s50 != null ? pct(r.s50, 1) : null], ["Futures traders", r.bu ? `<span data-tip="${esc(`${BUILD[r.bu]}. Open bets ${pct(r.oic, 1)}`)}">${esc(r.bu)}</span>` : null], ["BSE code", s?.code], ["ISIN", s?.isin]])}</section>
     ${s?.delivery?.length ? `<section><h4>Share of volume delivered, last ${s.delivery.length} days</h4><svg viewBox="0 0 ${s.delivery.length * 8} 56" style="width:100%;height:56px;stroke:none" preserveAspectRatio="none">${s.delivery.map((d, i) => { const h = ((d.dp || 0) / max) * 54; return `<rect data-tip="${esc(`<b>${day(d.day)}</b><br>${d.dp ?? "–"}% of ${short(d.v)} shares delivered<br>Price ${d.up ? "rose" : "fell"}`)}" x="${i * 8}" y="${56 - h}" width="6" height="${h}" rx="1" fill="var(--s1)"/>`; }).join("")}</svg><p class="note">Delivered shares were bought to keep, not sold again the same day.</p></section>` : ""}
     ${s?.fo ? `<section><button class="btn" data-go="options">Open its option chain</button></section>` : ""}
     ${[...(s?.actions || []).map((x) => [x.ex, x.what, "Ex-date"]), ...(s?.meetings || []).map((x) => [x.day, x.what, "Board meeting"])].length ? `<section><h4>Coming up</h4>${dt([...(s.actions || []).map((x) => [`${day(x.ex)}, ex-date`, esc(x.what)]), ...(s.meetings || []).map((x) => [`${day(x.day)}, board meeting`, esc(x.what)])])}</section>` : ""}
-    ${s?.deals?.length ? `<section><h4>Large deals</h4>${s.deals.slice(0, 5).map((d) => `<div style="margin-bottom:6px"><span class="${d.side === "BUY" ? "up" : "down"}">${d.side === "BUY" ? "Bought" : "Sold"}</span> ${rupees(d.value)} at ${f(d.price)}<div class="muted">${esc(d.who)}, ${day(d.day)}</div></div>`).join("")}</section>` : ""}
-    ${s?.peers?.length ? `<section><h4>Others in ${esc(s.sector)}</h4><table class="grid-t">${s.peers.map((p) => `<tr data-s="${esc(p.s)}"><td class="l"><b>${esc(p.t)}</b></td><td>${f(p.p)}</td><td>${chg(p.chg)}</td></tr>`).join("")}</table></section>` : ""}
+    ${s?.deals?.length ? `<section><h4>Large deals</h4>${s.deals.slice(0, 5).map((d) => `<div style="margin-bottom:6px">${d.round ? `Bought and sold ${rupees(d.bought)}` : `<span class="${tone(d.net)}">${d.net > 0 ? "Bought" : "Sold"}</span> ${rupees(Math.abs(d.net))}`} at ${f(d.price)}<div class="muted">${esc(d.who)}, ${day(d.day)}</div></div>`).join("")}</section>` : ""}
+    ${s?.peers?.length ? `<section><h4>Others in ${esc(s.sector)}</h4>${indian ? `<button class="linkish" data-cmp style="margin-bottom:6px">Compare side by side</button>` : ""}<table class="grid-t">${s.peers.map((p) => `<tr data-s="${esc(p.s)}"><td class="l"><b>${esc(p.t)}</b></td><td>${f(p.p)}</td><td>${chg(p.chg)}</td></tr>`).join("")}</table></section>` : ""}
     ${s?.members?.length ? `<section><h4>Member of</h4><div class="chips">${s.members.map((m) => `<span class="tag">${MEMBER[m] || m}</span>`).join("")}</div></section>` : ""}
     ${!indian && !index ? dt([["Volume", fmtNum(g.volume)]]) : ""}</div>`;
   if (!el.dataset.tips) { el.dataset.tips = 1; bindTips(el); }
-  el.onclick = (e) => { const t = e.target.closest("[data-s]"), go = e.target.closest("[data-go]"); if (t) app.setSymbol(t.dataset.s); if (go) app.desk.go("options", { t: ticker(sym) }); };
+  el.onclick = (e) => { const t = e.target.closest("[data-s]"), go = e.target.closest("[data-go]"); if (t) app.setSymbol(t.dataset.s); if (go) app.desk.go("options", { t: ticker(sym) }); if (e.target.closest("[data-cmp]")) compare(app, [s.id, ...peers]); const d = e.target.closest("[data-shape]"); if (d) { drawShape(app, shapes[+d.dataset.shape]); d.textContent = "Drawn"; d.disabled = true; } };
 }
 live.onTicks((list) => {
   const q = shown && list.find((x) => x.s === shown), px = document.getElementById("dPx");

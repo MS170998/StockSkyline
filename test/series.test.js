@@ -146,5 +146,23 @@ test('bar countdown: time left on the forming candle, blank once it has closed',
   assert.equal(barCountdown(Date.UTC(2026, 11, 13) / 1000, '1D', t), '14:00:00');
   assert.equal(barCountdown(Date.UTC(2026, 11, 1) / 1000, '1M', t), '18d 14:00');
   assert.equal(barCountdown(t, '15m', t + 15 * 60), ''); // closed
+  assert.equal(barCountdown(Date.UTC(2026, 11, 14) / 1000, '1D', Date.UTC(2026, 11, 14, 9, 30) / 1000, Date.UTC(2026, 11, 14, 10) / 1000), '00:30:00'); // a share's day ends when its exchange shuts
   assert.equal(barCountdown(t, '15m', t + 3 * 86400), ''); // market shut, last bar is old
+});
+
+test("a day where a share's price jumps several times over and comes straight back is left out", async () => {
+  const { dropGlitches } = await import("../app/lib/series.js");
+  const bars = (...c) => c.map((close, time) => ({ time, close }));
+  assert.deepEqual(dropGlitches(bars(49.9, 218.3, 50.2, 50.5)).map((b) => b.close), [49.9, 50.2, 50.5]);
+  assert.equal(dropGlitches(bars(100, 190, 185, 60, 58)).length, 5); // real jumps that hold are kept
+});
+
+test("yesterday's price from a server that lags behind doesn't replace today's", async () => {
+  const { outdated } = await import("../app/lib/series.js");
+  const now = { price: 81571.52, changePct: -0.74, time: 2000 };
+  assert.equal(outdated(now, { price: 81560, changePct: -0.75, time: 1000 }), true);
+  assert.equal(outdated(now, { price: 82181.98, changePct: 0, time: 3000 }, true), true);
+  assert.equal(outdated(now, { price: 81590, changePct: -0.72, time: 3000 }, true), false);
+  assert.equal(outdated({ price: 82181.98, changePct: 0, time: 3000 }, now, true), false); // the right price arrives late
+  assert.equal(outdated(undefined, { price: 82181.98, changePct: 0, time: 3000 }, true), false);
 });

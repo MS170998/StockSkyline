@@ -28,6 +28,18 @@ export function tidyName(raw) {
   return s.split(" ").map((w) => SMALL[w] || (KEEP.has(w) || !/[AEIOUY]/.test(w) || /[&\d]/.test(w) ? w : w.replace(/[A-Z]+/g, (x) => x[0] + x.slice(1).toLowerCase()))).join(" ");
 }
 
+// ---------- large deals ----------
+/** One row for each firm, share and day: what it bought, what it sold and the difference. `round` marks a firm that ended the day about where it began. */
+export function netDeals(deals) {
+  const by = new Map();
+  for (const d of deals) {
+    const who = String(d.who || "").replace(/\s+/g, " ").trim(), key = `${d.day}|${d.t}|${who.toUpperCase()}`, g = by.get(key) || { day: d.day, t: d.t, name: d.name, who, bought: 0, sold: 0, in: 0, out: 0 };
+    if (d.side === "BUY") { g.bought += d.value; g.in += d.qty; } else { g.sold += d.value; g.out += d.qty; }
+    by.set(key, g);
+  }
+  return [...by.values()].map(({ in: i, out: o, ...g }) => ({ ...g, net: g.bought - g.sold, price: i >= o ? g.bought / i : g.sold / o, round: Math.abs(i - o) <= 0.05 * Math.max(i, o) })).sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || b.bought - a.bought);
+}
+
 // ---------- old symbols ----------
 // The app used to know Indian shares by Yahoo's names. Everything you saved moves to the exchange's own.
 const OLD_INDEX = { "^NSEI": "NSE:NIFTY", "^NSEBANK": "NSE:BANKNIFTY", "^BSESN": "BSE:SENSEX", "^INDIAVIX": "NSE:INDIAVIX", "^CNXIT": "NSE:CNXIT", "^CNXAUTO": "NSE:CNXAUTO", "^CNXPHARMA": "NSE:CNXPHARMA",
