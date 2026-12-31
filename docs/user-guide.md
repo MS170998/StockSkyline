@@ -3,6 +3,7 @@
 - [Finding your way around](#finding-your-way-around)
 - [Find shares](#find-shares)
 - [Study one share](#study-one-share)
+- [Ask your own bot](#ask-your-own-bot)
 - [Follow the market](#follow-the-market)
 - [Where the prices come from](#where-the-prices-come-from)
 - [Connect Upstox (optional, free)](#connect-upstox-optional-free)
@@ -44,6 +45,35 @@ To make a watchlist from a file, press **Add lists** above your watchlist, then 
 The Details tab beside the chart describes the share in plain sentences, shows its scores, and compares it with others in its sector.
 
 It also names shapes it finds on the chart you have open, such as a double bottom or a narrowing triangle. **Draw it** puts the lines on the chart. A shape is something that has happened. It doesn't say what comes next.
+
+## Ask your own bot
+
+The **Ask a bot** tab beside the chart talks to any AI bot you choose. It can explain the chart, and suggest lines, zones, notes, alerts and strategies. Nothing is added until you press **Add**, and **Remove** takes it back.
+
+**To connect one,** press **Add a bot**, type its web address and its key, and press **Find its models**. Pick a model and press **Test and save**. This sends one short question, and the bot is saved once it answers. You can add as many as you like and switch between them.
+
+| Bot | Address | Key |
+|---|---|---|
+| Grok | `https://api.grok.com/v1` | From console.x.ai |
+| ChatGPT's models | `https://api.openai.com/v1` | From platform.openai.com |
+| Claude | `https://api.anthropic.com/v1` | From platform.claude.com |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | From Google AI Studio |
+| OpenRouter, for many models with one key | `https://openrouter.ai/api/v1` | From openrouter.ai |
+| Ollama, on your own computer | `http://localhost:11434` | None |
+| LM Studio, on your own computer | `http://localhost:1234` | Usually none |
+| OpenManus, on your own computer | `http://localhost:10000` | None |
+
+These are only examples. Any bot works if it has a web address and answers in one of these ways: `/chat/completions`, `/responses`, `/messages`, or the open Agent2Agent (A2A) standard. The app finds out which.
+
+- **A paid chat plan is not a key.** The chat website or phone app can't be connected. Most companies give out keys separately and charge for each question.
+- **OpenManus** has to be listening first. In its folder, run `pip install a2a-sdk==0.2.5` once, then `python -m protocol.a2a.app.main`. Its makers call this part experimental. Agents like this can run programs and change files on your computer, so only run one you trust.
+- **For anything else,** such as your own small server, press **Set it up by hand** and choose **Something else**. Write the JSON to send, with `{{question}}` where the question goes, and say where the answer is, for example `result.text`. The bot has to answer in the same request. One that only takes a job and answers later won't work.
+
+**What is sent.** Your question, this chat with the same bot, the name of the chart, the indicators on it and the number of bars you choose. Pick **No prices** to leave the figures out. **What is sent?** shows every word before you ask. Your holdings, watchlists and alerts are never sent. The bot's company handles what it gets under its own terms, and the price sources may not allow passing their prices on. A bot on your own computer keeps it all there.
+
+**Keys** are kept in your computer's own password store, not in the app's files, and each one is only sent to the address you typed it for. Linux needs a password store such as GNOME Keyring or KWallet for this.
+
+Bots can be wrong, also when they sound sure. Use the answers for study. They are not financial advice.
 
 ## Follow the market
 
@@ -104,7 +134,7 @@ Each key goes only to its own provider. `"account"` is `"practice"` for a demo a
 | Windows | `%APPDATA%\com.stockskyline.desktop` |
 | Linux | `~/.local/share/com.stockskyline.desktop` |
 
-`data` holds your watchlists, drawings, alerts and holdings. `custom` holds your own indicators. To move to another computer, copy both.
+`data` holds your watchlists, drawings, alerts and holdings. `custom` holds your own indicators. To move to another computer, copy both. Bot keys are not in there, so type those again.
 
 ## Bring in your own data
 

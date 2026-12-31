@@ -40,6 +40,7 @@ The first time you open it, your computer shows a warning, because the app isn't
 | Page | What you can do there |
 |---|---|
 | **Charts** | 15 chart types, any timeframe, up to 16 charts at once, 89 indicators, 13 drawing tools, bar replay, price alerts, and a strategy tester you can fill in with plain words |
+| **Your own bot** | Connect any AI bot, from a company or on your own computer, and ask it about the chart. It can suggest lines, alerts and strategies, and you choose what to keep |
 | **Markets** | Read or listen to a daily brief, then see sectors, the biggest movers, a heatmap, sector rotation, a calendar of company events, big deals and what foreign and Indian funds hold in index futures |
 | **Scanner** | Search every NSE and BSE share by price, accounts or scores. Use a ready-made scan, a rule, or everyday words such as "midcaps with high ROE and low debt". Compare shares, and get told when a new one joins |
 | **Options** | See the chain with the columns you choose, open interest, volatility and max pain for NSE indices and shares, and draw the payoff of a strategy |
@@ -63,6 +64,7 @@ The first time you open it, your computer shows a warning, because the app isn't
 
 - **It can't place orders.** StockSkyline is for studying the market. It never trades.
 - **Your lists stay with you.** Watchlists, drawings, alerts and holdings are saved only on your computer.
+- **Bots are optional.** Nothing goes to one until you connect it and ask. You can see what is sent first. The [user guide](docs/user-guide.md#ask-your-own-bot) shows how to connect one.
 - **Prices can be late or wrong.** They come from free public sources such as Yahoo Finance, NSE, BSE, Nasdaq and Binance. The [user guide](docs/user-guide.md#where-the-prices-come-from) shows how fresh each one is.
 - **Alerts need the app open.** They stop when you close it.
 

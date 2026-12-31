@@ -1,7 +1,8 @@
-// Opens the app inside its own window. The Rust side does three things: it fetches from the internet,
-// reads and writes the app's files, and keeps time. This connects the rest of the app to it.
+// Opens the app inside its own window. The Rust side does four things: it fetches from the internet,
+// reads and writes the app's files, looks after bot keys, and keeps time. This connects the rest of the app to it.
 import * as timers from "./timers.js";
 import * as files from "./files.js";
+import * as secrets from "./secrets.js";
 
 const NAME = "StockSkyline", VERSION = window.__version;
 const { invoke } = window.__TAURI__.core, { listen } = window.__TAURI__.event;
@@ -20,15 +21,16 @@ files.connect({
   write: (path, bytes) => invoke("file_write", bytes, { headers: { path: encodeURIComponent(path) } }),
   remove: (path) => invoke("file_remove", { path }),
 });
+secrets.connect({ save: (name, origin, key) => invoke("secret_save", { name, origin, key }), remove: (name) => invoke("secret_remove", { name }) });
 const [saved, bodies] = await parts("files_load");
 saved.files.reduce((at, f) => (files.put(f.path, bodies.subarray(at, at + f.size), f.time), at + f.size), 0);
 // The first time the app opens, a few example indicators to look at and change.
 if (saved.first) for (const f of ["ema-ribbon-squeeze.js", "trend-signals.js", "alert-signals.js"]) files.write(`custom/${f}`, await (await page(`/examples/${f}`)).text());
 
 // ---------- the internet ----------
-async function online(url, { method = "GET", headers = {}, body = null, signal }) {
+async function online(url, { method = "GET", headers = {}, body = null, signal, bot = null }) {
   signal?.throwIfAborted();
-  const job = parts("net_fetch", { url, method, headers: Object.entries(headers).map(([k, v]) => [k, String(v)]), body });
+  const job = parts("net_fetch", { url, method, headers: Object.entries(headers).map(([k, v]) => [k, String(v)]), body, bot });
   const [head, bytes] = await (signal ? Promise.race([job, new Promise((_, no) => signal.addEventListener("abort", () => no(signal.reason), { once: true }))]) : job)
     .catch((e) => { throw typeof e === "string" ? Object.assign(new TypeError("fetch failed"), { cause: { code: e } }) : e; });
   return new Response([204, 205, 304].includes(head.status) ? null : bytes, { status: head.status, headers: head.headers });

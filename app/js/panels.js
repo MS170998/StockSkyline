@@ -1,4 +1,4 @@
-// Side panel (watchlist, details, alerts, news) and bottom panel (tester, seasonals, financials, editor).
+// Side panel (watchlist, details, alerts, news, your bots) and bottom panel (tester, seasonals, financials, editor).
 import {
   api,
   esc,
@@ -15,6 +15,7 @@ import { mountQuantChecks } from "./quantui.js";
 import { makeResizable, LIMITS } from "./resize.js";
 import { moveSymbol, shownLists, sortSymbols, SORTS } from "./watchlist.js";
 import { renderDetails } from "./details.js";
+import { initBots } from "./bots.js";
 import { spark, shade, pct } from "./viz.js";
 import { parseShares } from "../lib/broker-files.js";
 import * as live from "./live.js";
@@ -42,7 +43,7 @@ export function initPanels(app) {
     bottomEl = $("#bottom");
   let sideTab = "watchlist",
     bottomTab = "tester";
-  const P = {};
+  const P = {}, bots = initBots(app, side);
   makeResizable(bottomEl, bottomEl.parentElement, { axis: "y", key: "bottom-height", limits: LIMITS.bottom });
   makeResizable($(".side"), $(".main"), { axis: "x", key: "side-width", limits: LIMITS.side });
 
@@ -92,6 +93,7 @@ export function initPanels(app) {
       watchlist: renderWatchlist,
       alerts: renderAlerts,
       news: () => renderNews(side, app),
+      bot: bots.render,
     })[sideTab]();
   };
   const renderBottom = () => {
@@ -892,8 +894,18 @@ export function initPanels(app) {
   P.showSide = showSide;
   P.quote = (s) => quotes[s];
   P.openAlertDialog = openAlertDialog;
+  P.bots = bots;
+  /** Puts a strategy's rules in the tester's boxes, to check before running. Money settings stay as they are. */
+  P.showStrategy = (s, say) => {
+    showBottom("tester");
+    readTester();
+    strategyToUi(s);
+    Object.assign(tState, { name: "", words: "", read: esc(say) });
+    renderTester();
+  };
   let lastSymbol = null;
   P.onActiveChange = () => {
+    if (sideTab === "bot") bots.onChart();
     if (sideTab === "watchlist") drawRows();
     const sym = app.active?.cfg.symbol;
     if (sym !== lastSymbol) {

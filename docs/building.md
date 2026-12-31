@@ -74,10 +74,10 @@ The checks only run when you type these commands, never on GitHub.
 | Folder | What's in it |
 |---|---|
 | `app/js`, `app/css`, `app/index.html` | What you see |
-| `app/engine` | Fetches and keeps prices, runs alerts. `api.js` is its only door to the screens |
-| `app/lib` | The maths: indicators, backtests, options, risk. No screens, no internet |
+| `app/engine` | Fetches and keeps prices, runs alerts, talks to bots. `api.js` is its only door to the screens |
+| `app/lib` | The maths: indicators, backtests, options, risk. Also what a bot is told and what its answer may add. No screens, no internet |
 | `app/bridge` | Connects the two above to the desktop window |
-| `src-tauri` | The small Rust part: the window, the internet, saving files, keeping time |
+| `src-tauri` | The small Rust part: the window, the internet, saving files, bot keys, keeping time |
 | `scripts` | `npm start`, `npm run build` and the logo |
 | `test` | The checks |
 
