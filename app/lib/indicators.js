@@ -197,7 +197,7 @@ export function stdev(src, n) {
 }
 
 // Mean absolute deviation (ta.dev), used by CCI.
-export function dev(src, n) {
+function dev(src, n) {
   const m = sma(src, n);
   return m.map((mean, i) => {
     if (!isNum(mean)) return N;

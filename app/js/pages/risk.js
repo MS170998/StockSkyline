@@ -120,9 +120,8 @@ export function risk(el, app) {
   }
   // The same file twice must not double what you own, so an import into a filled page asks first.
   const howToImport = (n) => new Promise((done) => {
-    const card = app.modal("Import holdings", `<p class="note" style="margin-top:0">You already have ${n} holding${n === 1 ? "" : "s"} here.</p>`, { foot: '<button class="btn" data-add>Add to them</button><button class="btn primary" data-swap>Replace them</button>' });
-    const end = (v) => { clearInterval(shut); app.closeModal(); done(v); };
-    const shut = setInterval(() => { if (!card.isConnected || card.closest(".hidden")) { clearInterval(shut); done(null); } }, 300); // closed without choosing
+    const card = app.modal("Import holdings", `<p class="note" style="margin-top:0">You already have ${n} holding${n === 1 ? "" : "s"} here.</p>`, { foot: '<button class="btn" data-add>Add to them</button><button class="btn primary" data-swap>Replace them</button>', closed: () => done(null) });
+    const end = (v) => { done(v); app.closeModal(); };
     card.querySelector("[data-add]").onclick = () => end(false);
     card.querySelector("[data-swap]").onclick = () => end(true);
   });

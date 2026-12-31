@@ -506,7 +506,6 @@ export function initPanels(app) {
   const tState = {
     groups: null,
     settings: {
-      direction: "long",
       stopLossPct: 0,
       takeProfitPct: 0,
       trailingStopPct: 0,

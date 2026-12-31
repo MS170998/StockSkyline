@@ -126,7 +126,7 @@ export function shade(v, cap = 4) {
   const k = Math.min(1, Math.abs(v || 0) / cap);
   return `color-mix(in srgb, var(--${v >= 0 ? "up" : "down"}) ${Math.round(18 + k * 72)}%, var(--tile))`;
 }
-export function squarify(items, x, y, w, h) {
+function squarify(items, x, y, w, h) {
   const out = [];
   let rest = items.filter((i) => i.value > 0).sort((a, b) => b.value - a.value);
   const total = rest.reduce((a, i) => a + i.value, 0);
