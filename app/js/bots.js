@@ -12,6 +12,16 @@ const IDEAS = ["Explain this chart in simple words", "Mark support and resistanc
 const OWN = { body: '{\n  "question": "{{question}}",\n  "instructions": "{{instructions}}"\n}', header: "Authorization: Bearer {{key}}" };
 const COG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>';
 
+/** Redraws part of the page. Whatever was being typed in gets the cursor back, so no letter goes astray. */
+function keepTyping(root, redraw) {
+  const at = root.contains(document.activeElement) ? document.activeElement : null, name = at?.getAttributeNames().find((n) => n.startsWith("data-"));
+  const from = at?.selectionStart, to = at?.selectionEnd;
+  redraw();
+  const same = name && root.querySelector(`[${name}="${CSS.escape(at.getAttribute(name))}"]`);
+  same?.focus({ preventScroll: true });
+  if (from != null) same?.setSelectionRange(from, to);
+}
+
 export function initBots(app, side) {
   let bots = [], turns = [], busy = null, clock = null, draft = "";
   const $ = (s) => side.querySelector(s), here = () => side.dataset.tab === "bot";
@@ -21,7 +31,7 @@ export function initBots(app, side) {
   // ---------- the chart, as a bot gets to see it ----------
   function chart() {
     const p = app.active;
-    if (!p?.bars?.length) return null;
+    if (!p?.bars?.length || p.loading) return null;
     const bars = p.replay ? p.bars.slice(0, p.replay.index + 1) : p.bars, { symbol, tf } = p.cfg, times = labels(bars, { daily: !isIntraday(tf), utc: app.settings.utc });
     const indicators = p.cfg.indicators.filter((i) => !i.hidden && BY_ID[i.id]).slice(0, 12).map((i) => {
       const def = BY_ID[i.id], res = p.indResults?.[i.uid] || {}, at = p.shown.length - 1;
@@ -31,21 +41,22 @@ export function initBots(app, side) {
     return { symbol, tf, bars, times, words: describe({ name: ticker(symbol), symbol, tf, bars, times, indicators, count: count() }) };
   }
   // Only questions this bot answered go along: what another bot was told stays with that one.
-  const said = (next) => [...turns.flatMap((t, i) => (t.who === "bot" && t.bot === current().id ? [{ role: "user", content: turns[i - 1].text }, { role: "assistant", content: t.said.slice(0, 6000) }] : [])), { role: "user", content: next }];
+  const said = (next) => [...turns.flatMap((t, i) => (t.who === "bot" && t.bot === current().id ? [{ role: "user", content: turns[i - 1].text, about: turns[i - 1].about }, { role: "assistant", content: t.said.slice(0, 6000) }] : [])), { role: "user", content: next }];
 
   // ---------- asking ----------
   async function ask(text) {
     const bot = current(), seen = chart();
     if (!bot || busy || !text.trim()) return;
     if (!seen) return app.toast("The chart has no prices yet. Wait a moment, or open another share.", "err");
-    const mine = (busy = { since: Date.now() }), sent = question(seen.words, said(text.trim()));
+    const mine = (busy = { since: Date.now(), job: newUid() }), sent = question(seen.words, said(text.trim()));
     turns.push({ who: "me", text: text.trim(), about: `${ticker(seen.symbol)} ${seen.tf}` });
     draft = "";
     clock = setInterval(() => { const s = $("[data-secs]"); if (s) s.textContent = `${Math.round((Date.now() - mine.since) / 1000)} s`; }, 1000);
     draw();
+    $("[data-q]")?.focus({ preventScroll: true });
     let turn;
     try {
-      const got = await api.askBot(bot.id, sent), a = readAnswer(got.text, seen);
+      const got = await api.askBot(bot.id, sent, mine.job), a = readAnswer(got.text, seen);
       turn = { who: "bot", bot: bot.id, name: bot.name, ...a, cut: got.cut, symbol: seen.symbol, tf: seen.tf };
     } catch (e) { turn = { who: "error", text: e.message, again: text }; }
     if (busy !== mine) return; // stopped, or a new chat was started
@@ -53,7 +64,8 @@ export function initBots(app, side) {
     done();
   }
   const done = () => { clearInterval(clock); busy = null; draw(); };
-  const stop = () => { turns.push({ who: "error", text: "Stopped. The bot may still finish its answer at its end." }); done(); };
+  const callOff = () => { if (busy) api.stopBot(busy.job); };
+  const stop = () => { callOff(); turns.push({ who: "error", text: "Stopped. The bot may still finish its answer at its end." }); done(); };
 
   // ---------- what an answer can add ----------
   const saying = (i) => {
@@ -95,15 +107,14 @@ export function initBots(app, side) {
       ${t.items.length ? `<ul class="bot-items">${t.items.map((x, i) => itemHtml(x, n, i)).join("")}</ul>${open.length > 1 ? `<button class="btn primary small" data-put="${n}:all">Add all ${open.length}</button>` : ""}` : ""}
       ${t.left ? `<p class="hint-text">${t.left === 1 ? "One suggestion was" : `${t.left} suggestions were`} left out, because the prices, times or rules didn't fit this chart.</p>` : ""}</div>`;
   };
-  function draw(stay = false) {
-    if (!here()) return;
-    if (!bots.length) {
-      side.innerHTML = `<div class="bot"><div class="bot-log bot-first"><h4>Ask your own bot about the chart</h4>
-        <p>Connect any AI bot you already use, or one that runs on your own computer. It can explain the chart, and suggest lines, alerts and strategies for you to add.</p>
-        <button class="btn primary" data-new-bot>Add a bot</button>
-        <p class="hint-text">Bots can be wrong. Use the answers for study only. They are not financial advice.</p></div></div>`;
-      return;
-    }
+  const draw = (stay = false) => { if (here()) keepTyping(side, () => (bots.length ? drawChat(stay) : drawFirst())); };
+  function drawFirst() {
+    side.innerHTML = `<div class="bot"><div class="bot-log bot-first"><h4>Ask your own bot about the chart</h4>
+      <p>Connect any AI bot you already use, or one that runs on your own computer. It can explain the chart, and suggest lines, alerts and strategies for you to add.</p>
+      <button class="btn primary" data-new-bot>Add a bot</button>
+      <p class="hint-text">Bots can be wrong. Use the answers for study only. They are not financial advice.</p></div></div>`;
+  }
+  function drawChat(stay) {
     const was = $(".bot-log")?.scrollTop;
     side.innerHTML = `<div class="bot">
       <div class="bot-top"><select class="in" data-bot aria-label="Bot">${bots.map((b) => `<option value="${esc(b.id)}"${b === current() ? " selected" : ""}>${esc(b.name)}</option>`).join("")}</select>${turns.length ? '<button class="btn small" data-clear>New chat</button>' : ""}<button class="tb icon" data-manage title="Your bots" aria-label="Your bots">${COG}</button></div>
@@ -135,7 +146,7 @@ export function initBots(app, side) {
     else if ("manage" in d) manage();
     else if ("stop" in d) stop();
     else if ("what" in d) showSent();
-    else if ("clear" in d) { turns = []; done(); }
+    else if ("clear" in d) { callOff(); turns = []; done(); }
     else if (d.idea) ask(d.idea);
     else if (d.again) { const { again } = turns[d.again]; ask(again); }
     else if (d.put) { const [t, i] = d.put.split(":"); b.disabled = true; press(t, i); }
@@ -171,12 +182,16 @@ export function initBots(app, side) {
 
   function edit(old = null) {
     const v = { name: "", url: "", key: "", model: "", style: "chat", path: "", ...OWN, ...old };
-    let hand = old?.style === "own", found = old && !hand ? { url: old.url, style: old.style, models: [{ id: old.model, name: old.model, most: old.most }] } : null, working = false, turn = 0;
-    const card = app.modal(old ? `Change ${old.name}` : "Add a bot", "", { foot: '<button class="btn" data-hand style="margin-right:auto"></button><button class="btn primary" data-go></button>' });
+    let hand = old?.style === "own", found = old && !hand ? { url: old.url, style: old.style, models: [{ id: old.model, name: old.model, most: old.most }] } : null;
+    // Each lookup and each test has a number. Changing something, or closing the window, makes the one that is
+    // running out of date: what it finds is ignored, and a test that is called off saves nothing.
+    let turn = 0, working = false, job = null;
+    const drop = () => { turn++; working = false; if (job) api.stopBot(job); job = null; };
+    const card = app.modal(old ? `Change ${old.name}` : "Add a bot", "", { foot: '<button class="btn" data-hand style="margin-right:auto"></button><button class="btn primary" data-go></button>', closed: drop });
     const get = (s) => card.querySelector(s), body = get(".modal-body"), go = get("[data-go]");
     const field = (k, label, more = "") => `<label class="f">${label}<input data-v="${k}" value="${esc(v[k])}" autocomplete="off" autocapitalize="off" spellcheck="false" ${more}></label>`;
     const say = (text, error = true) => { const el = get("[data-say]"); if (el) { el.textContent = text; el.className = `note${error ? " down" : ""}`; } };
-    const paint = () => {
+    const paint = () => keepTyping(body, () => {
       const own = hand && v.style === "own";
       body.innerHTML = `${field("url", "Web address", 'placeholder="https://… or http://localhost:…" inputmode="url"')}
         ${field("key", "Key", `type="password" placeholder="${old?.hasKey ? "Saved. Type a new one to replace it" : "Leave empty if your bot doesn't need one"}"`)}
@@ -192,52 +207,59 @@ export function initBots(app, side) {
       go.disabled = false;
       body.querySelectorAll("[data-v]").forEach((el) => {
         el.oninput = () => {
-          const k = el.dataset.v;
+          const k = el.dataset.v, place = k === "url" || k === "key", again = working || k === "style" || (place && found && !hand);
           v[k] = el.value;
-          if (k === "style") return paint();
-          // Another address or key can mean other models, so look again.
-          if ((k === "url" || k === "key") && found && !hand) { found = null; const at = el.selectionStart; paint(); const same = get(`[data-v="${k}"]`); same.focus(); try { same.setSelectionRange(at, at); } catch { /* not a text box */ } }
+          if (working || place) drop();
+          if (place && !hand) found = null; // another address or key can mean other models, so look again
+          if (again) paint();
         };
         el.onkeydown = (e) => { if (e.key === "Enter" && el.tagName === "INPUT") { e.preventDefault(); go.click(); } };
       });
-    };
-    const open = () => card.contains(go); // the window can be closed while a bot is still answering
-    const look = async (quiet) => {
-      const mine = ++turn;
-      const got = await api.findBot({ url: v.url, key: v.key.trim(), id: old?.hasKey && !v.key.trim() ? old.id : null });
-      if (mine !== turn || !open() || hand) return;
+    });
+    const ask = () => api.findBot({ url: v.url, key: v.key.trim(), id: old?.id });
+    const look = async () => {
+      const mine = turn, got = await ask();
+      if (mine !== turn) return;
       found = got;
       if (got.models.length === 1) v.model = got.models[0].id;
-      else if (!quiet && !got.models.some((m) => m.id === v.model)) v.model = "";
-      if (quiet && !got.models.some((m) => m.id === v.model)) found.models = [{ id: v.model, name: v.model, most: old.most }, ...got.models];
+      else if (!got.models.some((m) => m.id === v.model)) v.model = "";
       paint();
-      if (!quiet) say(got.models.length === 1 ? "Found it. Press Test and save." : `Found ${got.models.length} models. Pick one.`, false);
+      say(got.models.length === 1 ? "Found it. Press Test and save." : `Found ${got.models.length} models. Pick one.`, false);
     };
-    get("[data-hand]").onclick = () => { if (working) return; hand = !hand; if (hand && found) Object.assign(v, { url: found.url, style: found.style }); if (!hand && v.style === "own") v.style = "chat"; found = null; turn++; paint(); };
+    // The other models a saved bot could use, when the list can be had. Its address and the way it is asked were
+    // settled when it was saved, so only the list is taken.
+    const otherModels = async () => {
+      const mine = turn, { style, models } = await ask();
+      if (mine !== turn || style === "agent") return;
+      const [own] = found.models;
+      found.models = models.some((m) => m.id === own.id) ? models.map((m) => (m.id === own.id ? { ...m, most: m.most || own.most } : m)) : [own, ...models];
+      paint();
+    };
+    const test = async () => {
+      const mine = turn, m = !hand && found.models.find((x) => x.id === v.model);
+      if (!hand && !m) throw new Error("Pick a model first.");
+      const bot = await api.saveBot({ ...v, id: old?.id, key: v.key.trim(), ...(hand ? { most: v.model === old?.model ? old?.most : undefined } : { url: found.url, style: found.style, most: m.most }) }, (job = newUid()));
+      if (mine !== turn) return;
+      app.state.bot = bot.id;
+      app.persist();
+      app.closeModal();
+      app.panels.showSide("bot");
+    };
+    get("[data-hand]").onclick = () => { if (working) return; drop(); hand = !hand; if (hand && found) Object.assign(v, { url: found.url, style: found.style }); if (!hand && v.style === "own") v.style = "chat"; found = null; paint(); };
     go.onclick = async () => {
       if (working) return;
-      working = true; turn++; go.disabled = true;
-      const finding = !hand && !found;
+      drop();
+      working = true; go.disabled = true;
+      const mine = turn, finding = !hand && !found;
       go.textContent = finding ? "Looking…" : "Testing…";
       say("", false);
-      try {
-        if (finding) await look(false);
-        else {
-          const m = !hand && found.models.find((x) => x.id === v.model);
-          if (!hand && !m) throw new Error("Pick a model first.");
-          const bot = await api.saveBot({ ...v, id: old?.id, key: v.key.trim(), ...(hand ? { most: v.model === old?.model ? old?.most : undefined } : { url: found.url, style: found.style, most: m.most }) });
-          app.state.bot = bot.id;
-          app.persist();
-          if (open()) app.closeModal();
-          app.panels.showSide("bot");
-        }
-      } catch (e) { if (open()) { paint(); say(e.message); } }
-      working = false;
+      try { await (finding ? look() : test()); } catch (e) { if (mine === turn) { paint(); say(e.message); } }
+      if (mine === turn) working = false;
     };
     paint();
-    if (found) look(true).catch(() => {}); // the full list, when it can be had; the saved model works without it
+    if (found && found.style !== "agent") otherModels().catch(() => {});
     get('[data-v="url"]').focus();
   }
 
-  return { render, onChart, manage, edit };
+  return { render, onChart, manage };
 }

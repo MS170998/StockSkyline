@@ -12,7 +12,7 @@ import * as live from "../live.js";
 import { $, longDay, seg, opts, groups, longTable, sorted, csv, every, waiting, rupees, chg, pct, spark, esc, px } from "./kit.js";
 
 const UNIVERSE = [["nse", "All NSE shares"], ["fo", "Shares with futures"], ["nifty50", "Nifty 50"], ["nifty100", "Nifty 100"], ["nifty200", "Nifty 200"], ["nifty500", "Nifty 500"], ["niftymidcap150", "Midcap 150"], ["niftysmallcap250", "Smallcap 250"], ["niftybank", "Nifty Bank"], ["etf", "ETFs"], ["sme", "Small-company market (SME)"], ["bse", "BSE only"]];
-export const MARKETS = [["India", UNIVERSE], ["Other markets", Object.entries(WORLD).map(([k, w]) => [k, w.name])]];
+const MARKETS = [["India", UNIVERSE], ["Other markets", Object.entries(WORLD).map(([k, w]) => [k, w.name])]];
 const num = (d, tail = "") => (v) => (v == null || !Number.isFinite(v) ? "–" : `${v.toFixed(d)}${tail}`);
 // key, heading, what it means, how it is shown
 const SHARE = ["t", "Share", "Name", (r) => `<b>${esc(r.t)}</b><span class="nm">${esc(r.n)}</span>`, "l"], PRICE = ["p", "Price", "Last price", (r) => px(r)], CHANGE = ["chg", "Change", "Change today", (r) => chg(r.chg)], CAP = ["cap", "Market value", "Price times all shares", (r) => rupees(r.cap)];

@@ -48,9 +48,10 @@ export function describe({ name, symbol, tf, bars, times, indicators = [], count
     ...bars.slice(from).map((b, i) => [times[from + i], short(b.open), short(b.high), short(b.low), short(b.close), Math.round(b.volume || 0)].join(",")),
   ].filter(Boolean).join("\n");
 }
-/** The whole question. Earlier turns go along as plain words, without their old prices. */
+/** The whole question. Earlier turns go along as plain words, without their old prices. `about` names the chart an
+ * earlier question was asked on, so a bot doesn't take one share's levels for another's. */
 export function question(chart, turns) {
-  const last = turns.at(-1).content, before = turns.slice(0, -1).slice(-8);
+  const last = turns.at(-1).content, before = turns.slice(0, -1).slice(-8).map(({ role, content, about }) => ({ role, content: about ? `About ${about}: ${content}` : content }));
   while (before.length && before[0].role !== "user") before.shift();
   return { system: [RULES, LAYOUT, wantsRules(turns.map((t) => t.content).join(" ")) ? strategyPart() : ""].filter(Boolean).join("\n\n"), turns: [...before, { role: "user", content: `${chart}\n\nQuestion: ${last}` }] };
 }
@@ -62,9 +63,17 @@ const number = (v) => { const n = typeof v === "number" ? v : typeof v === "stri
 const outputs = (d) => [...d.outputs.map((o) => o.key), ...(d.id === "supertrend" ? ["direction"] : [])];
 const KNOWN = ["chart", "alerts", "strategy"];
 
+/** Takes the blocks out of an answer. Agents that work in steps can send several, now and then the same one twice. */
 function cutOut(text) {
   let found = null;
-  const keep = (raw) => { try { const j = JSON.parse(raw); if (isObject(j) && KNOWN.some((k) => k in j)) { found = j; return true; } } catch { /* not ours */ } return false; };
+  const keep = (raw) => {
+    let j;
+    try { j = JSON.parse(raw); } catch { return false; }
+    if (!isObject(j) || !KNOWN.some((k) => k in j)) return false;
+    const had = found || { chart: [], alerts: [], strategies: [] }, fresh = (old, more) => { const seen = new Set(old.map((x) => JSON.stringify(x))); return [...old, ...more.filter((x) => !seen.has(JSON.stringify(x)))]; };
+    found = { chart: fresh(had.chart, Array.isArray(j.chart) ? j.chart : []), alerts: fresh(had.alerts, Array.isArray(j.alerts) ? j.alerts : []), strategies: fresh(had.strategies, j.strategy ? [j.strategy] : []) };
+    return true;
+  };
   let rest = text.replace(/```[a-z]*\s*\n?([\s\S]*?)```/gi, (all, inside) => (keep(inside) ? "" : all));
   // Some bots leave the fence off, or never close it.
   if (!found) {
@@ -133,10 +142,12 @@ export function readAnswer(raw, { bars, times }) {
   // Prices far away from anything the chart has shown are slips, such as a missing decimal point.
   const seen = bars.slice(-500), low = Math.min(...seen.map((b) => b.low)), high = Math.max(...seen.map((b) => b.high)), end = bars.at(-1).time;
   const price = (v) => { const n = number(v); return n > 0 && n >= low * 0.5 && n <= high * 2 ? n : null; };
-  // The bar with that label, or the last one before it.
+  // The bar with that label, or the last one before it. A time that is still to come has no bar: putting it on the
+  // last one would bend the line it belongs to.
+  const moment = (label) => Date.parse(label.length > 10 ? `${label.replace(" ", "T")}Z` : label) / 1000, newest = moment(times.at(-1)), step = Math.min(...bars.slice(-10).map((b, i, a) => (i ? b.time - a[i - 1].time : Infinity)));
   const time = (v) => {
     const t = words(v, 40).replace("T", " ").replace(/(:\d\d):\d\d.*$/, "$1").replace(/Z$/, "");
-    if (!/^\d{4}-\d\d-\d\d( \d\d:\d\d)?$/.test(t)) return null;
+    if (!/^\d{4}-\d\d-\d\d( \d\d:\d\d)?$/.test(t) || moment(t) - newest >= step) return null;
     let a = 0, b = times.length;
     while (a < b) { const m = (a + b) >> 1; if (times[m] <= t || times[m].startsWith(t)) a = m + 1; else b = m; }
     return a ? bars[a - 1].time : null;
@@ -150,14 +161,14 @@ export function readAnswer(raw, { bars, times }) {
     if (d?.type === "note") { const t = time(d.time), p = price(d.price); return t && p && label && drawing("text", [{ time: t, price: p }], "Note"); }
     return null;
   };
-  const marks = Array.isArray(block.chart) ? block.chart : [], bells = Array.isArray(block.alerts) ? block.alerts : [];
+  const { chart: marks, alerts: bells, strategies } = block;
   marks.slice(0, 12).forEach((d) => add(draw(d)));
   bells.slice(0, 5).forEach((a) => {
     const p = price(a?.price), op = { above: "crossesAbove", below: "crossesBelow", crosses: "crosses" }[a?.when];
     add(p && op && { kind: "alert", title: "Alert", label: words(a.say, 120), when: a.when, price: p, alert: { left: "close", op, right: p, indicators: {}, trigger: "once", message: words(a.say, 120) } });
   });
   left += Math.max(0, marks.length - 12) + Math.max(0, bells.length - 5);
-  if (block.strategy) { const strategy = safeStrategy(block.strategy, bars); add(strategy && { kind: "strategy", title: "Strategy", label: "", strategy }); }
+  strategies.forEach((s) => { const strategy = safeStrategy(s, bars); add(strategy && { kind: "strategy", title: "Strategy", label: "", strategy }); });
   return { text: rest, items, left, said };
 }
 
@@ -166,15 +177,18 @@ export function wordsHtml(text, esc) {
   const inline = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
   const out = [];
   let list = null, para = [];
-  const close = () => { if (para.length) out.push(`<p>${para.map(inline).join("<br>")}</p>`); if (list) out.push(`<${list.tag}>${list.rows.map((r) => `<li>${inline(r)}</li>`).join("")}</${list.tag}>`); para = []; list = null; };
+  const endWords = () => { if (para.length) out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; };
+  const close = () => { endWords(); if (list) out.push(`<${list.tag}${list.from > 1 ? ` start="${list.from}"` : ""}>${list.rows.map((r) => `<li>${r.map(inline).join("<br>")}</li>`).join("")}</${list.tag}>`); list = null; };
   const parts = String(text).split(/```[a-z]*\n?([\s\S]*?)(?:```|$)/i);
   parts.forEach((part, i) => {
     if (i % 2) { close(); if (part.trim()) out.push(`<pre>${esc(part.trim())}</pre>`); return; }
     for (const row of part.split("\n")) {
-      const t = row.trim(), bullet = /^[-*•]\s+(.*)$/.exec(t), step = /^\d+[.)]\s+(.*)$/.exec(t), title = /^#{1,6}\s+(.*)$/.exec(t);
-      if (!t || /^([-*_])\1{2,}$/.test(t)) close();
+      const t = row.trim(), bullet = /^[-*•]\s+(.*)$/.exec(t), step = /^(\d{1,9})[.)]\s+(.*)$/.exec(t), title = /^#{1,6}\s+(.*)$/.exec(t);
+      if (!t) endWords(); // a list goes on after an empty line
+      else if (/^([-*_])\1{2,}$/.test(t)) close();
       else if (title) { close(); out.push(`<h5>${inline(title[1].replace(/\*\*/g, ""))}</h5>`); }
-      else if (bullet || step) { const tag = bullet ? "ul" : "ol"; if (para.length || (list && list.tag !== tag)) close(); (list ||= { tag, rows: [] }).rows.push((bullet || step)[1]); }
+      else if (bullet || step) { const tag = bullet ? "ul" : "ol"; if (para.length || (list && list.tag !== tag)) close(); (list ||= { tag, from: step ? Number(step[1]) : 1, rows: [] }).rows.push([bullet ? bullet[1] : step[2]]); }
+      else if (list && /^\s{2,}/.test(row)) list.rows.at(-1).push(t); // more about the same point
       else { if (list) close(); para.push(t); }
     }
   });

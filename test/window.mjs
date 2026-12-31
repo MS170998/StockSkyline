@@ -76,6 +76,7 @@ test("the real window", { timeout: 200000 }, async () => {
     const b = log.bots;
     assert.match(b.wrong, /refused the key/);
     assert.deepEqual([b.models, b.items, b.before, b.alerts, b.rules, b.sent, b.left], [["", "big", "small"], ["Line", "Zone", "Trend line", "Alert", "Strategy"], 0, 1, 1, 60, 0]);
+    assert.deepEqual([b.closed, b.late, b.typing, b.loading, b.cursor], [[0, true], [false, true, false], [true, "Practice b", "small"], true, true]);
     assert.match(b.elsewhere[0], /another address/); assert.match(b.elsewhere[1], /another address/); assert.match(b.elsewhere[2], /Only https/);
     assert.match(b.gone, /key for this bot is missing/);
     for (const f of fs.readdirSync(path.join(home, "data"), { recursive: true, withFileTypes: true })) if (f.isFile()) assert.equal(fs.readFileSync(path.join(f.parentPath, f.name)).includes(KEY), false, `the key is in ${f.name}`);

@@ -30,7 +30,7 @@ const block = (v) => `Words.\n\`\`\`json\n${JSON.stringify(v)}\n\`\`\``;
 test("addresses are made whole, and a key never travels over plain http to a stranger", () => {
   const same = { "api.example.com/v1/": "https://api.example.com/v1", "https://api.example.com/v1/chat/completions": "https://api.example.com/v1", "localhost:11434": "http://localhost:11434", "http://192.168.1.9:1234/v1": "http://192.168.1.9:1234/v1" };
   for (const [typed, want] of Object.entries(same)) assert.equal(bots.tidy(typed), want);
-  for (const no of ["", "http://example.com/v1", "ftp://example.com", "https://me:pw@example.com", "file:///etc/hosts", "http://localhost.example.com"]) assert.throws(() => bots.tidy(no), undefined, no);
+  for (const no of ["", "http://example.com/v1", "ftp://example.com", "https://me:pw@example.com", "file:///etc/hosts", "http://localhost.example.com", "https://api.example.com/v1?key=abc", "https://api.example.com/ask?access_token=abc"]) assert.throws(() => bots.tidy(no), undefined, no);
 });
 
 test("either common style is found from the address and key alone", async () => {
@@ -42,6 +42,7 @@ test("either common style is found from the address and key alone", async () => 
   await assert.rejects(api.findBot({ url: bot.url }), /needs a key/);
   await assert.rejects(api.findBot({ url: `${bot.url}/away/v1`, key: KEY }), /sends you on to another/);
   await assert.rejects(api.findBot({ url: "http://127.0.0.1:9", key: KEY }), /Is the bot running/);
+  await assert.rejects(api.findBot({ url: `${bot.url}/picky/v1`, key: "wrong" }), (e) => e.message === "The bot refused the key.", "a wrong key isn't called a missing one");
 });
 
 test("a bot is saved once it has answered, and its key never touches the app's files", async () => {
@@ -78,6 +79,53 @@ test("a model that only answers the newer way is found out while it is tested", 
   await api.removeBot(b.id);
 });
 
+test("a bot that declines, or has nothing to say, isn't asked twice", async () => {
+  for (const [model, says] of [["declines", /declined to answer. I can't help/], ["silent", /empty answer/]]) {
+    const from = bot.seen.length;
+    await assert.rejects(api.saveBot({ url: `${bot.url}/v1`, style: "chat", model, key: KEY }), says);
+    assert.deepEqual(bot.seen.slice(from).map((r) => r.path), ["/v1/chat/completions"]);
+  }
+});
+
+test("a key is sent exactly as it was typed", async () => {
+  const odd = "pa$$w$&d$1", from = bot.seen.length;
+  await assert.rejects(api.saveBot({ url: `${bot.url}/v1`, style: "chat", model: "small", key: odd }), /refused the key/);
+  assert.equal(bot.seen[from].headers.authorization, `Bearer ${odd}`);
+});
+
+test("a saved bot can move to an address that needs no key", async () => {
+  const b = await api.saveBot({ url: `${bot.url}/v1`, style: "chat", model: "small", key: KEY }), free = await practiceBot();
+  const found = await api.findBot({ url: `${free.url}/mixed/v1`, id: b.id });
+  assert.deepEqual(found.models.map((m) => m.id), ["big", "small"]);
+  assert.ok(free.seen.every((r) => !r.headers.authorization), "the saved key stayed behind");
+  assert.equal((await api.findBot({ url: `${bot.url}/v1`, id: b.id })).models.length, 2, "its own address still gets the key");
+  // The password store can refuse. That is said in words, and the bot stays as it was.
+  const moved = { ...b, url: found.url, style: "messages" }, works = { save: async (name, origin, key) => { keys.set(name, { origin, key }); }, remove: async (name) => { keys.delete(name); } };
+  secrets.connect({ ...works, remove: () => Promise.reject("The password store is locked") });
+  await assert.rejects(api.saveBot(moved), /password store is locked/);
+  assert.equal((await api.botList())[0].url, `${bot.url}/v1`);
+  secrets.connect(works);
+  assert.equal((await api.saveBot(moved)).hasKey, false);
+  assert.equal(keys.size, 0);
+  await api.removeBot(b.id);
+  free.close();
+});
+
+test("a test that is called off saves nothing, and an agent is left alone after Stop", async () => {
+  const test = api.saveBot({ url: `${bot.url}/v1`, style: "chat", model: "big", key: KEY }, "job-1");
+  setTimeout(() => api.stopBot("job-1"), 100);
+  await assert.rejects(test, /Stopped/);
+  assert.deepEqual([await api.botList(), keys.size], [[], 0]);
+  const a = await api.saveBot({ ...(await api.findBot({ url: `${bot.url}/new`, key: KEY })), model: "New Agent", key: KEY });
+  const long = api.askBot(a.id, { system: "s", turns: [{ role: "user", content: "take forever" }] }, "job-2");
+  setTimeout(() => api.stopBot("job-2"), 300);
+  await assert.rejects(long, /Stopped/);
+  const asked = bot.seen.length;
+  await new Promise((r) => setTimeout(r, 2300));
+  assert.equal(bot.seen.length, asked, "no more questions about a task nobody is waiting for");
+  await api.removeBot(a.id);
+});
+
 test("a saved bot moves to the newer way when the old one is switched off", async () => {
   const b = await api.saveBot({ url: `${bot.url}/v1`, style: "responses", model: "new-1", key: KEY });
   files.writeJson(bots.FILE, [{ ...b, style: "chat" }]);
@@ -105,10 +153,12 @@ test("agents with tools of their own are found and asked, old and new", async ()
 
 test("a bot with a style of its own works too", async () => {
   const own = { name: "Own", url: `${bot.url}/own`, style: "own", header: "X-My-Key: {{key}}", key: KEY, body: '{"q":"{{question}}","about":"{{instructions}}"}', path: "result.words" };
-  const saved = await api.saveBot(own), ask = (path) => api.askBot(saved.id, { system: "s", turns: [{ role: "user", content: `He said "hi"\n{{model}} \\` }] }, path);
-  assert.equal((await ask()).text, `You asked: He said "hi"\n{{model}} \\`, "quotes, new lines and braces arrive as they were");
+  const saved = await api.saveBot(own), asked = await api.askBot(saved.id, { system: "s", turns: [{ role: "user", content: `He said "hi"\n{{model}} \\` }] });
+  assert.equal(asked.text, `You asked: He said "hi"\n{{model}} \\`, "quotes, new lines and braces arrive as they were");
   await assert.rejects(api.saveBot({ ...own, id: saved.id, path: "result.nope" }), /no text at/);
   await assert.rejects(api.saveBot({ ...own, body: "{{question}}" }), /isn't valid JSON/);
+  await assert.rejects(api.saveBot({ ...own, header: `X-My-Key: ${KEY}`, key: "" }), /keeps it out of the app's files/);
+  assert.doesNotMatch(files.read(bots.FILE), new RegExp(KEY));
   await api.removeBot(saved.id);
   assert.equal(bots.dig({ answer: { text: "a" } }, ""), "a");
   assert.equal(bots.dig({}, "constructor.name"), undefined);
@@ -125,6 +175,9 @@ test("only what the person chose is sent", () => {
   assert.equal(q.turns[0].content, "one", "old prices aren't sent twice");
   assert.match(q.system, /supertrend \(atrLength 10, factor 3\)/);
   assert.doesNotMatch(question(all, [{ role: "user", content: "Explain" }]).system, /supertrend/);
+  // An earlier question about another share says so, and nothing but words and roles is sent.
+  const next = question("Chart: TCS", [{ role: "user", content: "Mark support", about: "RELIANCE 1D" }, { role: "assistant", content: "Near 1400." }, { role: "user", content: "Is it holding?" }]).turns;
+  assert.deepEqual(next, [{ role: "user", content: "About RELIANCE 1D: Mark support" }, { role: "assistant", content: "Near 1400." }, { role: "user", content: "Chart: TCS\n\nQuestion: Is it holding?" }]);
 });
 
 test("times go out and come back as the same bars", () => {
@@ -135,7 +188,12 @@ test("times go out and come back as the same bars", () => {
     assert.equal(at(`${t[7].replace(" ", "T")}:00Z`), minutes[7].time);
     assert.equal(at("1999-01-01"), undefined, "before the chart starts");
     assert.equal(at("soon"), undefined);
+    assert.equal(at(labels([{ time: minutes.at(-1).time + 600 }], { daily: false, utc })[0]), minutes.at(-1).time, "inside the newest bar");
+    assert.equal(at(labels([{ time: minutes.at(-1).time + 900 }], { daily: false, utc })[0]), undefined, "still to come");
   }
+  // A line into the future is left out, not bent onto the newest bar.
+  const later = readAnswer(block({ chart: [{ type: "trend", points: [{ time: times[150], price: 95 }, { time: "2031-01-01", price: 140 }] }] }), seen);
+  assert.deepEqual([later.items, later.left], [[], 1]);
 });
 
 test("a bad or hostile answer can't reach the chart", () => {
@@ -150,6 +208,9 @@ test("a bad or hostile answer can't reach the chart", () => {
   assert.equal(items('Here:\n```json\n{"chart":[{"type":"line","price":100}]}').length, 1);
   assert.match(readAnswer('```json\n{"a":1}\n```', seen).text, /"a":1/);
   assert.equal(readAnswer("thinking out loud</think>Done", seen).text, "Done");
+  // Several blocks count together, and the same one twice counts once.
+  const line2 = block({ chart: [{ type: "line", price: 100 }] }), steps = readAnswer(`${line2}\n${line2}\n${block({ alerts: [{ price: 101, when: "above" }], strategy: { entryLong: [{ left: "close", op: ">", right: 1 }] } })}`, seen);
+  assert.deepEqual([steps.items.map((i) => i.title), steps.left], [["Line", "Alert", "Strategy"], 0]);
   const whole = readAnswer(`<think>hm</think>${block({ chart: [{ type: "line", price: 100 }] })}`, seen);
   assert.deepEqual([whole.text, /hm/.test(whole.said), /"price":100/.test(whole.said)], ["Words.", false, true], "the next question can still speak about what was marked");
   assert.equal(readAnswer("", { bars: [], times: [] }).text, "");
@@ -166,6 +227,8 @@ test("a strategy is taken whole or not at all", () => {
 test("a bot's words are shown as text, never as page code", () => {
   const html = wordsHtml(`# Title\n**bold** and \`code\`\n\n1. one\n2. two\n\n<script>x</script> [a](javascript:alert(1))\n\`\`\`js\n<b>raw</b>\n\`\`\``, esc);
   assert.equal(html, "<h5>Title</h5><p><b>bold</b> and <code>code</code></p><ol><li>one</li><li>two</li></ol><p>&lt;script&gt;x&lt;/script&gt; [a](javascript:alert(1))</p><pre>&lt;b&gt;raw&lt;/b&gt;</pre>");
+  assert.equal(wordsHtml("1. one\n\n2. two\n   more\n\n3. three", esc), "<ol><li>one</li><li>two<br>more</li><li>three</li></ol>", "steps keep counting");
+  assert.equal(wordsHtml("1. one\nBetween.\n2. two\n   - a\n   - b\n3. three", esc), '<ol><li>one</li></ol><p>Between.</p><ol start="2"><li>two</li></ol><ul><li>a</li><li>b</li></ul><ol start="3"><li>three</li></ol>');
   const all = wordsHtml(readAnswer(answerFor(describe({ name: "T", symbol: "T", tf: "1D", bars, times, count: 60 })), seen).text, esc);
   assert.match(all, /&lt;img src=x/);
   assert.doesNotMatch(all, /<img/);

@@ -396,6 +396,7 @@ export class ChartPane {
   // ---------- data ----------
   async load({ keepView = false } = {}) {
     const token = (this.loadToken = {});
+    this.loading = true; // until the new bars are drawn, `bars` still holds the last chart's
     this.stopLive();
     this.tickAt = 0;
     this.dayVolume = 0;
@@ -416,11 +417,14 @@ export class ChartPane {
         this.bars.length ? "" : "No data for this symbol and timeframe.",
       );
       await this.loadCompare();
+      if (token !== this.loadToken) return;
       this.render(!keepView);
+      this.loading = false;
       this.startLive();
       this.app.onPaneLoaded(this);
     } catch (e) {
       if (token !== this.loadToken) return;
+      this.loading = false;
       this.bars = [];
       this.render(true);
       const slow = /reached|reachable|timed out|slow|rate limit|answer/i.test(e.message);

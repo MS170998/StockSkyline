@@ -71,7 +71,7 @@ These are only examples. Any bot works if it has a web address and answers in on
 
 **What is sent.** Your question, this chat with the same bot, the name of the chart, the indicators on it and the number of bars you choose. Pick **No prices** to leave the figures out. **What is sent?** shows every word before you ask. Your holdings, watchlists and alerts are never sent. The bot's company handles what it gets under its own terms, and the price sources may not allow passing their prices on. A bot on your own computer keeps it all there.
 
-**Keys** are kept in your computer's own password store, not in the app's files, and each one is only sent to the address you typed it for. Linux needs a password store such as GNOME Keyring or KWallet for this.
+**Keys** are kept in your computer's own password store, not in the app's files, and each one is only sent to the address you typed it for. Type a key only in its own box. The address, and what you write under **Set it up by hand**, are saved as plain text. Linux needs a password store such as GNOME Keyring or KWallet for this.
 
 Bots can be wrong, also when they sound sure. Use the answers for study. They are not financial advice.
 

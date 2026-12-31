@@ -357,7 +357,10 @@ class App {
   }
 
   // ---------- modals ----------
-  modal(title, bodyHtml, { foot = "", wide = false } = {}) {
+  /** `closed` runs once this window is gone, however it was closed. */
+  modal(title, bodyHtml, { foot = "", wide = false, closed = null } = {}) {
+    this.modalGone();
+    this.onModalGone = closed;
     const card = $("#modalCard");
     card.classList.remove("pal");
     card.style.width = wide ? "min(780px, 96vw)" : "";
@@ -372,6 +375,12 @@ class App {
   closeModal() {
     $("#modal").classList.add("hidden");
     $("#modalCard").innerHTML = "";
+    this.modalGone();
+  }
+  modalGone() {
+    const closed = this.onModalGone;
+    this.onModalGone = null;
+    closed?.();
   }
 
   openSymbolSearch(initial = "", onPick = null, title = "Symbol search") {

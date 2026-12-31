@@ -35,16 +35,25 @@ export async function practiceBot() {
     if (path === "/new/rpc") {
       if (!bearer) return say(401, { error: { message: "Wrong key" } });
       const reply = (v) => say(200, { jsonrpc: "2.0", id: j.id, ...v }), say2 = (state, more = {}) => ({ id: "t2", contextId: "c", status: { state }, ...more });
+      if (j.method === "GetTask" && j.params.id === "forever") return reply({ result: { ...say2("TASK_STATE_WORKING"), id: "forever" } });
       if (j.method === "GetTask") return reply({ result: say2("TASK_STATE_COMPLETED", { artifacts: [{ parts: [{ text: "Ready now." }] }] }) });
       if (j.method !== "SendMessage" || req.headers["a2a-version"] !== "1.0") return reply({ error: { code: -32601, message: "Method not found" } });
+      if (/forever/.test(j.params.message.parts[0].text)) return reply({ result: { task: { ...say2("TASK_STATE_WORKING"), id: "forever" } } });
       return reply({ result: { task: /fail/.test(j.params.message.parts[0].text) ? say2("TASK_STATE_FAILED", { status: { state: "TASK_STATE_FAILED", message: { parts: [{ text: "No model set" }] } } }) : say2("TASK_STATE_WORKING") } });
     }
     if (path === "/own") return req.headers["x-my-key"] === KEY ? say(200, { result: { words: `You asked: ${j.q}` } }) : say(403, { message: "no" });
+    // Lists its models in the usual way, but only answers at /messages.
+    if (path === "/mixed/v1/models") return say(200, { data: [{ id: "small" }, { id: "big" }] });
+    if (path === "/mixed/v1/messages") return say(200, { content: [{ type: "text", text: "OK" }] });
+    // Needs a key, and says something else when the key isn't where it looks for one.
+    if (path === "/picky/v1/models") return say(401, { error: { message: req.headers.authorization ? "Incorrect API key" : "You didn't provide an API key" } });
     if (path === "/v1/models" || path === "/v1/chat/completions") {
       if (!bearer) return say(401, { error: { message: "Wrong key" } });
       if (path === "/v1/models") return say(200, { object: "list", data: [{ id: "small", object: "model" }, { id: "big", object: "model" }] });
       if (j.model === "new-1") return say(404, { error: { message: "This model only answers at /v1/responses" } });
       if (j.model === "silent") return say(200, { choices: [{ message: { content: "" }, finish_reason: "stop" }] });
+      if (j.model === "declines") return say(200, { choices: [{ message: { content: "", refusal: "I can't help with that." }, finish_reason: "stop" }] });
+      if (j.model === "big") await new Promise((r) => setTimeout(r, 1500)); // a slow one
       if (j.model === "no-credit") return say(429, { error: { message: "Out of credit" } });
       return say(200, { choices: [{ message: { role: "assistant", content: `<think>hmm {"chart":[]}</think>${answerFor(j.messages.at(-1).content)}` }, finish_reason: "stop" }] });
     }

@@ -79,9 +79,20 @@
       out.wrong = await until(() => /refused/.test($("[data-say]")?.textContent) && $("[data-say]").textContent);
       type('[data-v="key"]', "practice-key"); $("[data-go]").click();
       await until(() => $('select[data-v="model"]')); out.models = [...$('select[data-v="model"]').options].map((o) => o.value); await picture("bot-add.tiff");
-      const model = $('select[data-v="model"]'); model.value = "small"; model.dispatchEvent(new Event("input")); type('[data-v="name"]', "Practice bot"); $("[data-go]").click();
+      const pick = (id) => { const model = $('select[data-v="model"]'); model.value = id; model.dispatchEvent(new Event("input")); };
+      // Closing the window while the slow model is tested saves nothing.
+      pick("big"); $("[data-go]").click(); await wait(300); app.closeModal(); await wait(1800); out.closed = [(await api.botList()).length, Boolean(side("[data-new-bot]"))];
+      side("[data-new-bot]").click(); type('[data-v="url"]', "__BOT__"); type('[data-v="key"]', "practice-key"); $("[data-go]").click();
+      // Another key while the list is on its way: that list no longer counts, and the cursor stays where it was.
+      $('[data-v="key"]').focus(); type('[data-v="key"]', "practice-ke"); await wait(600); out.late = [Boolean($('select[data-v="model"]')), document.activeElement === $('[data-v="key"]'), $("[data-go]").disabled];
+      type('[data-v="key"]', "practice-key"); $("[data-go]").click(); await until(() => $('select[data-v="model"]'));
+      pick("small"); type('[data-v="name"]', "Practice bot"); $("[data-go]").click();
       await until(() => side(".bot-ideas")); await picture("bot-ready.tiff");
-      side("[data-idea]").click(); await until(() => side(".bot-items"));
+      side("[data-manage]").click(); await until(() => $('[data-act="edit"]')); $('[data-act="edit"]').click(); $('[data-v="name"]').focus(); type('[data-v="name"]', "Practice b"); await until(() => $('select[data-v="model"]').options.length > 1);
+      out.typing = [document.activeElement === $('[data-v="name"]'), $('[data-v="name"]').value, $('select[data-v="model"]').value]; app.closeModal();
+      // A share that is still loading has no prices to send yet: the ones on the chart are the last share's.
+      app.active.load(); side("[data-what]").click(); out.loading = $("#modal").classList.contains("hidden"); await until(() => !app.active.loading);
+      side("[data-idea]").click(); await until(() => side(".bot-items")); out.cursor = document.activeElement === side("[data-q]");
       out.items = [...document.querySelectorAll(".bot-items b")].map((b) => b.textContent); out.before = app.getDrawings(symbol).length;
       side('[data-put$=":all"]').click(); await until(() => app.getDrawings(symbol).length === 3 && side('[data-put="1:0"]').textContent === "Remove"); out.alerts = (await api.alertList()).filter((a) => a.symbol === symbol).length; await picture("bot-answer.tiff");
       side('[data-put="1:0"]').click(); await until(() => app.getDrawings(symbol).length === 2);

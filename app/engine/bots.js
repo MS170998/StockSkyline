@@ -12,7 +12,8 @@ import * as secrets from "../bridge/secrets.js";
 
 export const FILE = "data/bots.json";
 const WAIT = { list: 20, test: 120, agent: 300, ask: 600 }; // seconds
-const bad = (message, status = 400) => Object.assign(new Error(message), { status });
+// `status` is what the bot's address answered with, or 0 for anything found out here.
+const bad = (message, status = 0) => Object.assign(new Error(message), { status });
 const words = (v) => (typeof v === "string" ? v : Array.isArray(v) ? v.map((p) => (typeof p === "string" ? p : p?.type === "text" || p?.type === "output_text" ? p.text : "")).join("") : "");
 
 const STYLES = {
@@ -53,41 +54,44 @@ export function tidy(text, keepPath = false) {
   if (!/^https?:$/.test(u.protocol)) throw bad("The address has to start with https://");
   if (u.protocol === "http:" && !near(u.hostname)) throw bad("Use https:// for this address. Plain http:// would let others on the way read your key and questions.");
   if (u.username || u.password) throw bad("Leave the name and password out of the address. Put the key in its own box.");
+  if ([...u.searchParams.keys()].some((k) => /key|token|secret|password/i.test(k))) throw bad("Take the key out of the address and type it in its own box. Addresses are saved as plain text.");
   u.hash = "";
   if (keepPath) return u.href;
   u.pathname = u.pathname.replace(/\/\.well-known\/agent(-card)?\.json$/i, "").replace(/\/+$/, "").replace(/\/(chat\/completions|completions|responses|messages|models)$/i, "");
   return u.href.replace(/\/$/, "");
 }
-export const originOf = (url) => new URL(url).origin;
-export const isNear = (url) => near(new URL(url).hostname);
+const originOf = (url) => new URL(url).origin;
+const isNear = (url) => near(new URL(url).hostname);
 const join = (base, path) => { const u = new URL(base), [p, q] = path.split("?"); u.pathname = u.pathname.replace(/\/+$/, "") + p; for (const [k, v] of new URLSearchParams(q)) u.searchParams.set(k, v); return u.href; };
 
 // ---------- one request ----------
 const quote = (s) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t ? ` It said: “${t.length > 220 ? `${t.slice(0, 220)}…` : t}”` : ""; };
+const refusal = (keyed) => (keyed ? "The bot refused the key." : "This bot needs a key.");
 function whyNot(status, text, keyed = true) {
   let j = null;
   try { j = JSON.parse(text); } catch { /* not JSON */ }
   if (Array.isArray(j)) j = j[0];
   const own = j?.error?.message || (typeof j?.error === "string" && j.error) || j?.message || (typeof j?.detail === "string" && j.detail) || "";
-  const why = status === 401 || status === 403 ? (keyed ? "The bot refused the key." : "This bot needs a key.")
+  const why = status === 401 || status === 403 ? refusal(keyed)
     : [404, 405, 410].includes(status) ? "Nothing at this address knows that model or page."
     : status === 402 || status === 429 ? "The bot says you've asked too much for now, or that account is out of credit."
     : status >= 300 && status < 400 ? "This address sends you on to another one. Use the final address."
     : status >= 500 ? "The bot has a problem at its end. Try again in a moment."
-    : `The bot didn't accept the question (${status}).`;
+    : `The bot didn't accept the question${status ? ` (${status})` : ""}.`;
   return bad(why + quote(own), status);
 }
 /** `key`: one just typed in, used as it is. `id`: a saved one, which only the Rust side can fill in. */
-async function send(url, { method = "GET", headers = {}, body = null, key = "", id = null, wait }) {
-  const all = Object.fromEntries(Object.entries(headers).filter(([, v]) => key || id || !v.includes("{{key}}")).map(([k, v]) => [k, key ? v.replaceAll("{{key}}", key) : v]));
+async function send(url, { method = "GET", headers = {}, body = null, key = "", id = null, wait, signal }) {
+  const all = Object.fromEntries(Object.entries(headers).filter(([, v]) => key || id || !v.includes("{{key}}")).map(([k, v]) => [k, key ? v.replaceAll("{{key}}", () => key) : v]));
   let res;
   try {
-    res = await fetch(url, { method, headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...all }, body, bot: { secret: !key && id ? id : null, wait } });
+    res = await fetch(url, { method, headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...all }, body, signal, bot: { secret: !key && id ? id : null, wait } });
   } catch (e) {
+    if (signal?.aborted) throw bad("Stopped.");
     const code = String(e?.cause?.code || e?.message || e);
     if (/key|password store|https/i.test(code)) throw bad(code);
     if (/timed out/i.test(code)) throw bad("The bot took too long to answer.", 408);
-    throw bad(isNear(url) ? "Nothing answered at this address. Is the bot running on that computer?" : `This address couldn't be reached (${code}).`, 0);
+    throw bad(isNear(url) ? "Nothing answered at this address. Is the bot running on that computer?" : `This address couldn't be reached (${code}).`);
   }
   const text = await res.text();
   if (!res.ok) throw whyNot(res.status, text, Boolean(key || id));
@@ -105,9 +109,11 @@ function modelsIn(j) {
   }
   return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
-/** Asks the address for its models, in each style, with and without /v1. { url, style, models } */
+/** Asks the address for its models, in each style, with and without /v1. { url, style, models }
+ * `id`: a saved bot whose key may be used, as long as the address is still its own. */
 export async function find({ url, key = "", id = null }) {
   const base = tidy(url), hasPath = new URL(base).pathname !== "/";
+  if (!list().some((b) => b.id === id && b.hasKey && originOf(b.url) === originOf(base))) id = null;
   const bases = /\/v\d[a-z0-9]*(\/|$)/i.test(new URL(base).pathname) ? [base] : hasPath ? [base, join(base, "/v1")] : [join(base, "/v1"), base];
   let why = null;
   for (const b of bases) for (const [style, s] of Object.entries(STYLES).filter(([, x]) => !x.like)) {
@@ -117,11 +123,14 @@ export async function find({ url, key = "", id = null }) {
       why ||= bad("This address answered, but not with a list of models.");
     } catch (e) {
       if (!e.status || e.status === 408) throw e; // nobody there, so the other tries would only wait again
-      // A refused key says more than a page that isn't there.
-      if (!why || (e.status === 401 || e.status === 403) || (why.status === 404 && e.status !== 404)) why = e;
+      // A refused key says more than a page that isn't there. Each style puts the key somewhere else, so when two
+      // refuse it in different words, one of them only missed it, and neither is worth quoting.
+      const no = [401, 403].includes(e.status);
+      if (no && [401, 403].includes(why?.status) && why.message !== e.message) why = bad(refusal(key || id), e.status);
+      else if (!why || no || (why.status === 404 && e.status !== 404)) why = e;
     }
   }
-  for (const b of new Set([base, new URL(base).origin])) for (const file of CARDS) {
+  for (const b of new Set([base, originOf(base)])) for (const file of CARDS) {
     const card = parse(await send(join(b, file), { headers: STYLES.chat.headers, key, id, wait: WAIT.list }).catch(() => ""));
     if (typeof card?.name !== "string" || !card.name) continue;
     const doors = [card.supportedInterfaces, card.additionalInterfaces].flatMap((v) => (Array.isArray(v) ? v : [])), door = doors.find((d) => /^jsonrpc$/i.test(d?.protocolBinding || d?.transport)), at = String(door?.url || card.url || b);
@@ -129,7 +138,7 @@ export async function find({ url, key = "", id = null }) {
     let u;
     try { u = new URL(at, `${b}/`); } catch { u = new URL(b); }
     const name = card.name.slice(0, 200);
-    return { url: new URL(base).origin + u.pathname + u.search, style: "agent", models: [{ id: name, name }] };
+    return { url: originOf(base) + u.pathname + u.search, style: "agent", models: [{ id: name, name }] };
   }
   throw why;
 }
@@ -160,11 +169,11 @@ const TALKS = [
   { send: "message/send", get: "tasks/get", headers: {}, message: (text) => ({ message: { role: "user", parts: [{ kind: "text", text }], messageId: crypto.randomUUID() }, configuration: { acceptedOutputModes: ["text", "text/plain"], blocking: true } }) },
   { send: "SendMessage", get: "GetTask", headers: { "A2A-Version": "1.0" }, message: (text) => ({ message: { role: "ROLE_USER", parts: [{ text }], messageId: crypto.randomUUID() } }) },
 ];
-async function askAgent(bot, { system, turns }, { key, id, wait }) {
+async function askAgent(bot, { system, turns }, { key, id, wait, signal }) {
   const until = Date.now() + wait * 1000, text = (parts) => (Array.isArray(parts) ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("") : "");
   const call = async (t, method, params) => {
-    const raw = await send(bot.url, { method: "POST", headers: { ...STYLES.chat.headers, ...t.headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), key, id, wait: Math.max(5, Math.round((until - Date.now()) / 1000)) }), j = parse(raw);
-    if (!j?.result) throw Object.assign(whyNot(400, raw), { code: j?.error?.code });
+    const raw = await send(bot.url, { method: "POST", headers: { ...STYLES.chat.headers, ...t.headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), key, id, signal, wait: Math.max(5, Math.round((until - Date.now()) / 1000)) }), j = parse(raw);
+    if (!j?.result) throw Object.assign(whyNot(0, raw), { code: j?.error?.code });
     return j.result.task || j.result.message || j.result;
   };
   let how = TALKS[0], got;
@@ -180,30 +189,31 @@ async function askAgent(bot, { system, turns }, { key, id, wait }) {
     got = await call(how, how.get, { id: got.id });
   }
   const said = text(got.parts) || (Array.isArray(got.artifacts) ? got.artifacts.map((a) => text(a?.parts)).filter(Boolean).join("\n\n") : "") || text(got.status?.message?.parts);
-  if (["failed", "rejected", "canceled", "auth-required"].includes(state())) throw bad(`The bot couldn't finish.${quote(said)}`, 0);
-  if (!said.trim()) throw bad("The bot sent back an empty answer.", 0);
+  if (["failed", "rejected", "canceled", "auth-required"].includes(state())) throw bad(`The bot couldn't finish.${quote(said)}`);
+  if (!said.trim()) throw bad("The bot sent back an empty answer.");
   return { text: said, cut: false };
 }
-async function talk(bot, question, { key = "", wait }) {
-  const id = bot.hasKey ? bot.id : null;
-  if (bot.style === "agent") return askAgent(bot, question, { key, id, wait });
+async function talk(bot, question, { key = "", wait, signal }) {
+  const how = { key, id: bot.hasKey ? bot.id : null, wait, signal };
+  if (bot.style === "agent") return askAgent(bot, question, how);
   if (bot.style === "own") {
     const at = bot.header.indexOf(":"), headers = at > 0 ? { [bot.header.slice(0, at).trim()]: bot.header.slice(at + 1).trim() } : {};
-    const raw = await send(bot.url, { method: "POST", headers, body: fill(bot.body, question, bot.model), key, id, wait }), j = parse(raw);
+    const raw = await send(bot.url, { method: "POST", headers, body: fill(bot.body, question, bot.model), ...how }), j = parse(raw);
     const got = j === undefined ? raw : dig(j, bot.path), text = typeof got === "string" ? got : words(got);
     if (!text.trim()) throw bad(bot.path ? `The bot answered, but there is no text at “${bot.path}”.` : "The bot answered, but I couldn't find the text in it. Say where it is under Where the answer is.");
     return { text, cut: false };
   }
-  const s = STYLES[bot.style], raw = await send(join(bot.url, s.path), { method: "POST", headers: { ...s.headers, ...s.always }, body: JSON.stringify(s.body(bot, question)), key, id, wait });
+  const s = STYLES[bot.style], raw = await send(join(bot.url, s.path), { method: "POST", headers: { ...s.headers, ...s.always }, body: JSON.stringify(s.body(bot, question)), ...how });
   const j = parse(raw);
   if (j === undefined) throw bad("The bot's answer couldn't be read.");
-  if (j?.error) throw whyNot(400, raw);
+  if (j?.error) throw whyNot(0, raw);
   const { text, cut, no } = s.read(j);
   if (!text.trim()) throw bad(no ? `The bot declined to answer. ${no}` : cut ? "The bot ran out of room before it said anything. Ask for something shorter, or pick another model." : "The bot sent back an empty answer.");
   return { text, cut };
 }
 
-/** talk(), and when a "chat" address doesn't take the question, the newer way is tried and kept. */
+/** talk(), and when a "chat" address doesn't take the question, the newer way is tried and kept. A bot that did
+ * take it, but declined or had nothing to say, isn't asked twice. */
 async function reach(bot, question, options) {
   try { return await talk(bot, question, options); } catch (e) {
     if (bot.style !== "chat" || ![400, 404, 405, 410].includes(e.status)) throw e;
@@ -211,6 +221,15 @@ async function reach(bot, question, options) {
     bot.style = "responses";
     return got;
   }
+}
+
+// A question or a test can be called off, by the name the screen gave it.
+const running = new Map();
+export const stop = (job) => running.get(job)?.abort();
+async function during(job, work) {
+  const off = new AbortController();
+  if (job) running.set(job, off);
+  try { return await work(off.signal); } finally { running.delete(job); }
 }
 
 // ---------- what is saved ----------
@@ -222,33 +241,35 @@ function clean(input) {
   if (!own && !agent && !model) throw bad("Pick a model first.");
   if (!own) return { ...bot, ...(input.most > 0 ? { most: Math.floor(input.most) } : {}) };
   const header = clip(input.header, 300);
-  if (header && !/^[A-Za-z0-9-]+\s*:\s*\S/.test(header)) throw bad("Write the key's header like this: Authorization: Bearer {{key}}");
+  if (header && !(/^[A-Za-z0-9-]+\s*:\s*\S/.test(header) && header.includes("{{key}}"))) throw bad("Write the key's header like this: Authorization: Bearer {{key}}. The key itself goes in its own box, which keeps it out of the app's files.");
   return { ...bot, header, body: clip(input.body, 20000), path: clip(input.path, 200) };
 }
+// The password store answers in plain words, not with an Error.
+const inStore = (work) => work.catch((e) => { throw bad(String(e?.message || e)); });
 /** Sends one short question first, so a bot is only saved once it has answered. */
-export async function save(input) {
+export const save = (input, job) => during(job, async (signal) => {
   const old = input.id ? list().find((b) => b.id === input.id) : null, bot = clean(input), key = String(input.key || "").trim();
   const moved = old && originOf(old.url) !== originOf(bot.url);
   if (/[\r\n\0]/.test(key)) throw bad("That key has a line break in it. Copy it again.");
   bot.id = old?.id || crypto.randomUUID();
   bot.hasKey = Boolean(key || (old?.hasKey && !moved)); // a saved key is only ever sent to the address it was saved with
-  await reach(bot, { system: "You are being tested. Answer with one word.", turns: [{ role: "user", content: "Say OK." }] }, { key, wait: bot.style === "agent" ? WAIT.agent : WAIT.test });
-  if (key) await secrets.save(bot.id, originOf(bot.url), key).catch((e) => { throw bad(String(e?.message || e)); });
-  else if (old?.hasKey && !bot.hasKey) await secrets.remove(bot.id);
+  await reach(bot, { system: "You are being tested. Answer with one word.", turns: [{ role: "user", content: "Say OK." }] }, { key, wait: bot.style === "agent" ? WAIT.agent : WAIT.test, signal });
+  if (key) await inStore(secrets.save(bot.id, originOf(bot.url), key));
+  else if (old?.hasKey && !bot.hasKey) await inStore(secrets.remove(bot.id));
   files.writeJson(FILE, old ? list().map((b) => (b.id === bot.id ? bot : b)) : [...list(), bot]);
   return bot;
-}
+});
 export async function remove(id) {
   const bot = list().find((b) => b.id === id);
   if (!bot) return;
-  if (bot.hasKey) await secrets.remove(id).catch((e) => { throw bad(String(e?.message || e)); });
+  if (bot.hasKey) await inStore(secrets.remove(id));
   files.writeJson(FILE, list().filter((b) => b.id !== id));
 }
 /** question: { system, turns: [{ role, content }] }, ending with the person's own words. */
-export async function ask(id, question) {
+export async function ask(id, question, job) {
   const bot = list().find((b) => b.id === id);
   if (!bot) throw bad("That bot has been removed.");
-  const was = bot.style, got = await reach(bot, question, { wait: WAIT.ask });
+  const was = bot.style, got = await during(job, (signal) => reach(bot, question, { wait: WAIT.ask, signal }));
   if (bot.style !== was) files.writeJson(FILE, list().map((b) => (b.id === id ? { ...b, style: bot.style } : b)));
   return got;
 }

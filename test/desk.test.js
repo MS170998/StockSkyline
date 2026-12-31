@@ -5,7 +5,7 @@ import zlib from "node:zlib";
 import { offline } from "./setup.js";
 import { price, greeks, impliedVol, maxPain, analyse, strategy, payoff, build, TEMPLATES } from "../app/lib/options-math.js";
 import { align, basket, tail, matrix } from "../app/lib/risk.js";
-import { parseHoldings, parseShares } from "../app/lib/broker-files.js";
+import { parseHoldings } from "../app/lib/broker-files.js";
 import { charges, breakeven, net, size } from "../app/lib/charges.js";
 import { parseQuery, PRESETS } from "../app/lib/scan-query.js";
 import { adjustSplits, metrics, rsi, buildup, rotation, quadrant, beta } from "../app/lib/stock-metrics.js";

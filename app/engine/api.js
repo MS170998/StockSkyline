@@ -114,9 +114,10 @@ export const options = (name, expiry) => india.options(name, expiry);
 // ---------- your own bots ----------
 export const botList = () => bots.list();
 export const findBot = (where) => bots.find(where);
-export const saveBot = (bot) => bots.save(bot);
+export const saveBot = (bot, job) => bots.save(bot, job);
 export const removeBot = (id) => bots.remove(id);
-export const askBot = (id, question) => bots.ask(id, question);
+export const askBot = (id, question, job) => bots.ask(id, question, job);
+export const stopBot = (job) => bots.stop(job);
 
 // ---------- alerts to another app ----------
 export async function testWebhook(url) {
