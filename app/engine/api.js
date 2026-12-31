@@ -1,6 +1,7 @@
 // Everything the screens can ask the app for, in one place. js/api.js passes the answers on.
 import * as files from "../bridge/files.js";
 import * as alerts from "./alerts.js";
+import * as bots from "./bots.js";
 import * as custom from "./custom.js";
 import * as imports from "./imports.js";
 import * as market from "./india/market.js";
@@ -109,6 +110,13 @@ export const indiaEvents = () => india.events();
 export const indiaNews = () => india.news();
 export const optionNames = () => india.optionNames();
 export const options = (name, expiry) => india.options(name, expiry);
+
+// ---------- your own bots ----------
+export const botList = () => bots.list();
+export const findBot = (where) => bots.find(where);
+export const saveBot = (bot) => bots.save(bot);
+export const removeBot = (id) => bots.remove(id);
+export const askBot = (id, question) => bots.ask(id, question);
 
 // ---------- alerts to another app ----------
 export async function testWebhook(url) {

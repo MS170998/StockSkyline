@@ -4,7 +4,7 @@ import { flush } from "../bridge/files.js";
 
 // A copy both ways, so a screen can sort or change what it got without touching the app's own lists.
 const copy = (v) => (v === null || typeof v !== "object" ? v : JSON.parse(JSON.stringify(v)));
-const SAVES = new Set(["saveState", "addAlert", "updateAlert", "removeAlert", "saveCustom", "removeCustom", "importBars", "importSignal", "saveToken", "removeToken"]);
+const SAVES = new Set(["saveState", "addAlert", "updateAlert", "removeAlert", "saveCustom", "removeCustom", "importBars", "importSignal", "saveToken", "removeToken", "saveBot", "removeBot"]);
 
 /** Everything in engine/api.js. An answer that saves something comes back once it is on the disk. */
 export const api = Object.fromEntries(Object.entries(engine).map(([name, fn]) => [name, async (...args) => {

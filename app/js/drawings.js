@@ -234,6 +234,7 @@ export class DrawingLayer {
     switch (d.type) {
       case "trend":
         line(a.x, a.y, b.x, b.y);
+        if (d.text) label(d.text, b.x, b.y - 10, "right");
         break;
       case "ray": {
         const [p, q] = extend(a, b, false);
@@ -247,7 +248,7 @@ export class DrawingLayer {
       }
       case "hline":
         line(0, a.y, size.width, a.y);
-        label(price(a.price), size.width - 4, a.y - 10, "right");
+        label(d.text ? `${d.text}  ${price(a.price)}` : price(a.price), size.width - 4, a.y - 10, "right");
         break;
       case "hray":
         line(a.x, a.y, size.width, a.y);
@@ -278,6 +279,7 @@ export class DrawingLayer {
         ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
         ctx.globalAlpha = 1;
         ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+        if (d.text) label(d.text, Math.min(a.x, b.x) + 4, Math.min(a.y, b.y) - 9);
         break;
       }
       case "fib": {

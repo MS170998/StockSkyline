@@ -1,8 +1,9 @@
-// The small Rust part of the app: internet, files, time and the window. Everything else is in app/.
+// The small Rust part of the app: internet, files, bot keys, time and the window. Everything else is in app/.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
 mod net;
+mod secrets;
 #[cfg(feature = "selftest")]
 mod selftest;
 
@@ -118,9 +119,9 @@ fn main() {
         .manage(Saved(AtomicBool::new(false)))
         .manage(net::client());
     #[cfg(not(feature = "selftest"))]
-    let builder = builder.invoke_handler(tauri::generate_handler![files::files_load, files::file_write, files::file_remove, net::net_fetch, save_file, open_link, close_now]);
+    let builder = builder.invoke_handler(tauri::generate_handler![files::files_load, files::file_write, files::file_remove, net::net_fetch, secrets::secret_save, secrets::secret_remove, save_file, open_link, close_now]);
     #[cfg(feature = "selftest")]
-    let builder = builder.invoke_handler(tauri::generate_handler![files::files_load, files::file_write, files::file_remove, net::net_fetch, save_file, open_link, close_now, selftest::selftest_report, selftest::selftest_window, selftest::selftest_picture]);
+    let builder = builder.invoke_handler(tauri::generate_handler![files::files_load, files::file_write, files::file_remove, net::net_fetch, secrets::secret_save, secrets::secret_remove, save_file, open_link, close_now, selftest::selftest_report, selftest::selftest_window, selftest::selftest_picture]);
 
     let app = builder
         .setup(|app| {

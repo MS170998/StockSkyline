@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { KEY, practiceBot } from "./practice-bot.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const calc = String(async (base, sets) => {
@@ -52,9 +53,10 @@ function gaps(a, b, at = "", out = { numbers: 0, worst: 0, bad: [] }) {
 test("the real window", { timeout: 200000 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stockskyline-test-")), home = path.join(dir, "home"), out = path.join(dir, "out");
   fs.mkdirSync(home); fs.mkdirSync(out);
+  const bot = await practiceBot();
   const read = (f) => JSON.parse(fs.readFileSync(path.join(out, f), "utf8"));
   const sets = { daily: bars(1500, 86400, 7), minutes: bars(700, 300, 42) };
-  fs.writeFileSync(path.join(dir, "script.js"), fs.readFileSync(path.join(here, "in-window.js"), "utf8").replace("__CALC__", () => calc).replace("__SETS__", () => JSON.stringify(sets)));
+  fs.writeFileSync(path.join(dir, "script.js"), fs.readFileSync(path.join(here, "in-window.js"), "utf8").replace("__CALC__", () => calc).replace("__SETS__", () => JSON.stringify(sets)).replaceAll("__BOT__", bot.url));
   const exe = process.env.SKYLINE_TEST_APP || path.join(here, "../src-tauri/target/debug", process.platform === "win32" ? "stockskyline.exe" : "stockskyline");
   const child = spawn(exe, { env: { ...process.env, SKYLINE_TEST_HOME: home, SKYLINE_TEST_OUT: out, SKYLINE_TEST_SCRIPT: path.join(dir, "script.js") }, stdio: ["ignore", "inherit", "inherit"] });
   const closed = new Promise((r) => child.once("exit", (code) => r(code)));
@@ -71,6 +73,12 @@ test("the real window", { timeout: 200000 }, async () => {
     assert.equal(log.tabs.some((t) => /paper|trading/i.test(t)), false, "the app has no paper trading");
     assert.deepEqual(log["own indicator"], [["alert-signals.js", "ema-ribbon-squeeze.js", "trend-signals.js", "zz-test.js"], "custom:zz-test", true, 3, false]);
     assert.equal(log.pages.length, 6);
+    const b = log.bots;
+    assert.match(b.wrong, /refused the key/);
+    assert.deepEqual([b.models, b.items, b.before, b.alerts, b.rules, b.sent, b.left], [["", "big", "small"], ["Line", "Zone", "Trend line", "Alert", "Strategy"], 0, 1, 1, 60, 0]);
+    assert.match(b.elsewhere[0], /another address/); assert.match(b.elsewhere[1], /another address/); assert.match(b.elsewhere[2], /Only https/);
+    assert.match(b.gone, /key for this bot is missing/);
+    for (const f of fs.readdirSync(path.join(home, "data"), { recursive: true, withFileTypes: true })) if (f.isFile()) assert.equal(fs.readFileSync(path.join(f.parentPath, f.name)).includes(KEY), false, `the key is in ${f.name}`);
     assert.doesNotMatch(log.planner[0], /is an index/);
     assert.match(log.planner[1], /is an index, so it has no shares to buy/);
     assert.deepEqual([...new Set(log.refused)], ["refused"]);
@@ -86,6 +94,7 @@ test("the real window", { timeout: 200000 }, async () => {
     assert.ok(g.numbers > 100000);
   } finally {
     child.kill();
+    bot.close();
     if (!process.env.SKYLINE_KEEP) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
   }
 });

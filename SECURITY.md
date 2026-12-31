@@ -12,4 +12,4 @@ Only the [newest release](https://github.com/Sigma-Rule/StockSkyline/releases/la
 
 ## If you shared a token by mistake
 
-Cancel it with the company that gave it to you (Upstox, Alpaca, Polygon or OANDA) straight away. Deleting the post isn't enough.
+Cancel it with the company that gave it to you (Upstox, Alpaca, Polygon, OANDA or the maker of your bot) straight away. Deleting the post isn't enough.

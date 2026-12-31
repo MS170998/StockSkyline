@@ -65,6 +65,41 @@
     for (const b of document.querySelectorAll("[data-tab]")) { b.click(); await wait(120); }
     return seen;
   });
+  // A person adds a bot that runs on this computer (practice-bot.js), asks it about a chart, and keeps what it marked.
+  await step("bots", async () => {
+    const { api } = await import("/js/api.js"), out = {}, side = (s) => $(`#sideBody ${s}`), was = app.active.cfg.symbol, tf = app.active.cfg.tf;
+    const type = (s, v) => { const el = $(s); el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); }, picture = async (name) => { await wait(400); await invoke("selftest_picture", { name }); await wait(300); };
+    const rows = Array.from({ length: 160 }, (_, i) => { const c = 100 + 8 * Math.sin(i / 11) + i / 40; return `${new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10)},${c - 0.4},${c + 1},${c - 1},${c},${1000 + i}`; });
+    const { symbol } = await api.importBars("PRACTICE.csv", `time,open,high,low,close,volume\n${rows.join("\n")}`);
+    app.setSymbol(symbol); await until(() => app.active.cfg.symbol === symbol && app.active.bars.length === 160);
+    try {
+      app.panels.showSide("bot"); await until(() => side("[data-new-bot]")); await picture("bot-none.tiff");
+      side("[data-new-bot]").click();
+      type('[data-v="url"]', "__BOT__"); type('[data-v="key"]', "wrong"); $("[data-go]").click();
+      out.wrong = await until(() => /refused/.test($("[data-say]")?.textContent) && $("[data-say]").textContent);
+      type('[data-v="key"]', "practice-key"); $("[data-go]").click();
+      await until(() => $('select[data-v="model"]')); out.models = [...$('select[data-v="model"]').options].map((o) => o.value); await picture("bot-add.tiff");
+      const model = $('select[data-v="model"]'); model.value = "small"; model.dispatchEvent(new Event("input")); type('[data-v="name"]', "Practice bot"); $("[data-go]").click();
+      await until(() => side(".bot-ideas")); await picture("bot-ready.tiff");
+      side("[data-idea]").click(); await until(() => side(".bot-items"));
+      out.items = [...document.querySelectorAll(".bot-items b")].map((b) => b.textContent); out.before = app.getDrawings(symbol).length;
+      side('[data-put$=":all"]').click(); await until(() => app.getDrawings(symbol).length === 3 && side('[data-put="1:0"]').textContent === "Remove"); out.alerts = (await api.alertList()).filter((a) => a.symbol === symbol).length; await picture("bot-answer.tiff");
+      side('[data-put="1:0"]').click(); await until(() => app.getDrawings(symbol).length === 2);
+      side('[data-put="1:4"]').click(); await until(() => /came from Practice bot/.test($("#tRead")?.textContent)); out.rules = document.querySelectorAll('[data-g="entryLong"] .rule').length; await picture("bot-strategy.tiff"); $("#bottomToggle").click();
+      const [bot] = await api.botList(), no = (p) => p.then(() => "ALLOWED", (e) => String(e));
+      const ask = (url) => no(invoke("net_fetch", { url, method: "GET", headers: [["Authorization", "Bearer {{key}}"]], body: null, bot: { secret: bot.id, wait: 5 } }));
+      out.elsewhere = [await ask("https://example.com/"), await ask("http://localhost:1/"), await ask("http://example.com/")];
+      type("#sideBody [data-q]", "And now?"); side(".bot-ask").requestSubmit(); await until(() => document.querySelectorAll(".bot-say").length === 2);
+      side("[data-what]").click(); out.sent = $(".bot-sent").textContent.split("\n").filter((l) => /^\d{4}-/.test(l)).length; app.closeModal();
+      side("[data-manage]").click(); await until(() => $('[data-act="del"]')); await picture("bot-list.tiff"); $('[data-act="del"]').click(); await answer(true); await until(() => side("[data-new-bot]")); out.left = (await api.botList()).length;
+      out.gone = await ask("__BOT__/v1/models");
+    } finally {
+      for (const b of await api.botList()) await api.removeBot(b.id);
+      for (const a of await api.alertList()) await api.removeAlert(a.id);
+      app.closeModal(); app.setSymbol(was, app.active, tf); app.panels.showSide("watchlist");
+    }
+    return out;
+  });
   // The first chart is the Nifty, an index. The planner starts with a share instead, and never offers shares of an index.
   await step("planner", async () => {
     const said = async () => { await wait(300); return (await until(() => !/Getting the price/.test($("#wsPage").textContent) && $("#plOut"))).textContent; };
